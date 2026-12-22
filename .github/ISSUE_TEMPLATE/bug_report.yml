@@ -1,0 +1,68 @@
+name: Bug report
+description: Something doesn't work or looks wrong
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What did you expect, and what happened instead? Include any error message.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Tell us what you did on the PC and in the headset, in order.
+    validations:
+      required: true
+  - type: dropdown
+    id: device
+    attributes:
+      label: Where is Relay running?
+      options:
+        - Windows PC
+        - Linux PC
+        - On the Steam Frame
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system and version
+      description: On Linux, include the distribution and desktop you use.
+    validations:
+      required: true
+  - type: input
+    id: relay
+    attributes:
+      label: Relay version
+      description: Check Settings in Relay on the PC or Settings → Relay → This Frame in the headset.
+    validations:
+      required: true
+  - type: input
+    id: player
+    attributes:
+      label: VideoFrameVR version
+      description: Open Settings → Help in VideoFrameVR.
+    validations:
+      required: true
+  - type: input
+    id: report
+    attributes:
+      label: Private report code (optional)
+      description: |
+        After the problem happens, you can send a private report and paste the code here.
+
+        - **PC:** In Relay, open **Settings → Share logs → Send to developer**.
+        - **Steam Frame:** In VideoFrameVR, open **Settings → Help → Share logs → Send to developer**.
+
+        This issue is public. Share only the report code. Keep logs, private links, pairing codes and sign-in codes out of the issue.
+  - type: input
+    id: ai
+    attributes:
+      label: AI use
+      description: >
+        Write "None" if you wrote this yourself. If AI wrote or rewrote any of it,
+        name the model and the harness. Reports that hide AI use are closed.
+    validations:
+      required: true

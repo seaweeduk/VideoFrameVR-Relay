@@ -1,0 +1,8 @@
+
+SponsorBlock
+
+When you enable SponsorBlock in VideoFrameVR, Relay uses the SponsorBlock API
+and community data from https://sponsor.ajay.app/. Relay and VideoFrameVR
+filter the data and convert the times for playback. The original and modified
+data are licensed under CC BY-NC-SA 4.0 (noncommercial use only):
+https://creativecommons.org/licenses/by-nc-sa/4.0/

@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Send subscriptions</title>
+<style>
+  :root {
+    color-scheme: dark;
+    font: 100%/1.5 system-ui, sans-serif;
+    color: #f4f7ff;
+    background: #0e1a30;
+    --muted: #becde2;
+    --accent: #62e0b2;
+    --error: #ffb6ad;
+  }
+  body, p { margin: 0; }
+  main {
+    max-width: 26rem;
+    margin: auto;
+    padding: clamp(1.25rem, 5vh, 4rem) 1.25rem;
+    overflow-wrap: anywhere;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    font-size: 1.125rem;
+    font-weight: 700;
+  }
+  h1 {
+    margin: 1.5rem 0 .5rem;
+    font-size: clamp(1.5rem, 7vw, 2rem);
+    line-height: 1.2;
+    letter-spacing: -.025em;
+  }
+  p { color: var(--muted); }
+  summary { padding: .75rem 0; cursor: pointer; font-weight: 600; }
+  a { color: var(--accent); }
+  ol { margin: 0 0 1rem; padding-left: 1.25rem; }
+  label { display: block; margin: 1.5rem 0 .75rem; font-weight: 600; }
+  input, button {
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 3.25rem;
+    border: 1px solid #8296b3;
+    border-radius: .75rem;
+    font: inherit;
+    background: #182b47;
+    color: inherit;
+  }
+  #code {
+    padding: .5rem 1rem;
+    font-size: 1.375rem;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: .2em;
+  }
+  #file { display: block; padding: 0; cursor: pointer; }
+  #file::file-selector-button {
+    min-height: 3.125rem;
+    margin-right: .75rem;
+    padding: 0 .875rem;
+    border: none;
+    background: #304c71;
+    color: inherit;
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  button {
+    margin-top: 1.75rem;
+    padding: .75rem;
+    background: var(--accent);
+    color: #072639;
+    border-color: transparent;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  button:disabled { opacity: .65; cursor: wait; }
+  :focus-visible, input:focus { outline: 3px solid #99caff; outline-offset: 4px; }
+  form p:not(:empty) { margin-top: .625rem; }
+  [aria-invalid] { border-color: var(--error); }
+  [role="alert"], #result.error { color: var(--error); }
+  #result:not(:empty) { margin-top: 1.5rem; font-size: 1.125rem; }
+  form[hidden] + #result { color: var(--accent); }
+</style>
+<main>
+  <header>
+    <svg width="42" height="32" viewBox="32 56 192 144" aria-hidden="true">
+      <circle cx="106" cy="128" r="72" fill="#3d7fe0"/>
+      <circle cx="150" cy="128" r="72" fill="#2fc48c"/>
+      <path d="M128 59.44a72 72 0 0 1 0 137.12a72 72 0 0 1 0-137.12" fill="#c9fbe9"/>
+      <path d="M118 108v40l32-20Z" fill="#12244a" stroke="#12244a" stroke-width="10" stroke-linejoin="round"/>
+    </svg>
+    Relay
+  </header>
+  <h1>Send subscriptions</h1>
+  <form autocomplete="off" novalidate>
+    <p>Choose the YouTube channel whose subscriptions you want. One Google account can have several.</p>
+    <details>
+      <summary>How to get your subscriptions</summary>
+      <ol>
+        <li>Open <a href="https://takeout.google.com/settings/takeout/custom/youtube" target="_blank" rel="noopener noreferrer">Google Takeout for YouTube (new tab)</a>. Use the account menu to switch to the right channel or Brand Account.</li>
+        <li>Under <strong>YouTube and YouTube Music</strong>, open the list of included data. Deselect everything except <strong>Subscriptions</strong>.</li>
+        <li>Choose <strong>Next step</strong>, then <strong>Create export</strong>. Wait for the email and download the ZIP. You can also use the subscriptions.csv file inside it.</li>
+        <li>If the export takes time, cancel the transfer on your headset. Start a new transfer when the file is ready to get a fresh address and code.</li>
+      </ol>
+    </details>
+    <p>Use trusted home Wi-Fi only. This transfer is unencrypted.</p>
+
+    <label for="code">8-digit code on your headset</label>
+    <input id="code" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" required
+           aria-describedby="code-error">
+    <p id="code-error" role="alert"></p>
+
+    <label for="file">YouTube subscriptions file</label>
+    <input id="file" type="file" accept=".zip,.csv,.json,.opml,.xml" required
+           aria-describedby="formats file-error">
+    <p id="file-error" role="alert"></p>
+    <p id="formats">Google Takeout ZIP, CSV, OPML, XML or JSON. One file up to 16&nbsp;MiB.</p>
+
+    <button>Send to headset</button>
+    <p>Confirm on your headset within 5&nbsp;minutes of starting the transfer.</p>
+  </form>
+  <p role="status" id="result" tabindex="-1"></p>
+</main>
+<script>
+const form = document.querySelector("form");
+const button = form.querySelector("button");
+const code = document.querySelector("#code");
+const picker = document.querySelector("#file");
+const result = document.querySelector("#result");
+
+form.oninput = () => {
+  result.textContent = "";
+};
+
+function showError(input, message) {
+  const error = document.getElementById(input.id + "-error");
+  error.textContent = message;
+  input.setAttribute("aria-invalid", "true");
+  input.focus();
+  input.oninput = () => {
+    input.removeAttribute("aria-invalid");
+    error.textContent = "";
+  };
+}
+
+form.onsubmit = async event => {
+  event.preventDefault();
+  if (!code.validity.valid) {
+    return showError(code, "Enter all 8 digits shown on your headset.");
+  }
+  const file = picker.files[0];
+  if (!file) return showError(picker, "Choose a subscriptions file to send.");
+  if (!file.size) return showError(picker, "This file is empty. Choose another file.");
+  if (file.size > 16777216) {
+    return showError(picker, "This file exceeds 16 MiB. For a ZIP, choose the subscriptions.csv file inside it instead.");
+  }
+  button.disabled = code.disabled = picker.disabled = true;
+  result.classList.remove("error");
+  result.textContent = "Sending file…";
+  result.focus();
+  let response, message;
+  try {
+    response = await fetch("/upload", {
+      method: "POST", body: file, credentials: "omit", redirect: "error",
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "X-Transfer-Code": code.value,
+        "X-Archive": /\.zip$/i.test(file.name) ? "zip" : "plain"
+      }
+    });
+    message = await response.text();
+    if (!message) throw new Error();
+  } catch {
+    result.classList.add("error");
+    result.textContent = "Check your headset. If the file didn't arrive, start the transfer again.";
+    return;
+  } finally {
+    button.disabled = code.disabled = picker.disabled = false;
+  }
+  if (!response.ok) {
+    result.textContent = "";
+    return showError(response.status === 403 ? code : picker, message);
+  }
+  form.reset();
+  form.hidden = true;
+  result.textContent = message;
+  result.focus();
+};
+</script>
+</html>

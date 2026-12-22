@@ -1,0 +1,106 @@
+name: Build a draft release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+env:
+  RELAY_UPDATE_KEY: ${{ vars.RELAY_UPDATE_KEY }}
+
+jobs:
+  linux:
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the tag and update key
+        shell: python3 {0}
+        run: |
+          import os, re, tomllib
+          from pathlib import Path
+
+          key = os.environ.get("RELAY_UPDATE_KEY", "")
+          if not re.fullmatch("[0-9a-f]{64}", key) or int(key, 16) == 0:
+              raise SystemExit("Set the RELAY_UPDATE_KEY repository variable to the public key as 64 lowercase hex digits.")
+          version = tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["package"]["version"]
+          desktop = tomllib.loads(Path("crates/desktop/Cargo.toml").read_text())["package"]["version"]
+          if (os.environ["GITHUB_REF_NAME"] != "v" + version or desktop != version
+                  or any(int(n) > 65535 or str(int(n)) != n for n in version.split("."))):
+              raise SystemExit("Match the vMAJOR.MINOR.PATCH tag and both Cargo versions.")
+      - name: Build the Linux x64 archive and the Steam Frame program
+        shell: bash
+        run: |
+          rustup target add aarch64-unknown-linux-gnu
+          python3 -m venv "$RUNNER_TEMP/zig"
+          source "$RUNNER_TEMP/zig/bin/activate"
+          pip install --only-binary=:all: ziglang==0.15.2 cargo-zigbuild==0.22.1
+          ./package-linux.sh
+          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER="$PWD/packaging/linux/arm64-link.py"
+          cargo zigbuild --release --locked -p relay-headless --target aarch64-unknown-linux-gnu.2.17
+          child=target/aarch64-unknown-linux-gnu/release/relay-headless
+          versions=$(readelf -W --version-info "$child" | awk '/Name: GLIBC_/ {print $3}' | sort -u)
+          if [[ $versions != GLIBC_2.17 ]]; then
+            echo "Expected GLIBC_2.17 for ARM64, found: $versions" >&2
+            exit 1
+          fi
+          mkdir unsigned
+          mv "videoframevr-relay-${GITHUB_REF_NAME#v}-linux-x64.tar.gz" "$child" unsigned/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-linux
+          path: unsigned/
+          if-no-files-found: error
+
+  windows:
+    if: ${{ !github.event.deleted }}
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Inno Setup 7.1.1
+        run: |
+          $installer = "$env:RUNNER_TEMP\innosetup.exe"
+          Invoke-WebRequest https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe -OutFile $installer
+          if ((Get-FileHash $installer).Hash -ne '8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0') {
+            throw 'Inno Setup 7.1.1 failed the SHA-256 check.'
+          }
+          $options = "/portable=1 /currentuser /verysilent /norestart /suppressmsgboxes /dir=`"$env:RUNNER_TEMP\inno`""
+          $setup = Start-Process $installer -ArgumentList $options -Wait -PassThru
+          if ($setup.ExitCode) { throw "Inno Setup installation failed: $($setup.ExitCode)" }
+      - name: Build Windows x64 Setup and keep its matching executable
+        run: |
+          ./packaging/windows/build-env.ps1
+          cargo build --release --locked --manifest-path crates/desktop/Cargo.toml --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $exe = Resolve-Path crates\desktop\target\x86_64-pc-windows-msvc\release\videoframevr-relay.exe
+          & "$env:RUNNER_TEMP\inno\ISCC.exe" "/DRelayExe=$exe" packaging\windows\relay.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $version = $env:GITHUB_REF_NAME.Substring(1)
+          New-Item -ItemType Directory unsigned
+          Copy-Item $exe, "crates\desktop\target\installer\VideoFrameVR-Relay-$version-x64-Setup.exe" unsigned
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-windows
+          path: unsigned/
+          if-no-files-found: error
+
+  draft:
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Create the draft with generated notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes --title "VideoFrameVR Relay $GITHUB_REF_NAME"

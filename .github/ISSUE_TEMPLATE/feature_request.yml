@@ -1,0 +1,21 @@
+name: Feature request
+description: Something Relay should do
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What you'd like
+      description: |
+        What do you want to do, and why can't you do it with Relay today?
+
+    validations:
+      required: true
+  - type: input
+    id: ai
+    attributes:
+      label: AI use
+      description: >
+        Write "None" if you wrote this yourself. If AI wrote or rewrote any of it,
+        name the model and the harness. Requests that hide AI use are closed.
+    validations:
+      required: true

@@ -1,0 +1,37 @@
+[package]
+name = "relay-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
+directories = "6"
+flate2 = "1"
+getrandom = "0.4"
+mdns-sd = { version = "0.22", default-features = false }
+opaque-ke = { version = "=4.0.1", default-features = false, features = ["ristretto255"] }
+rand = { version = "=0.8.8", default-features = false, features = ["getrandom"] }
+sha2-opaque = { package = "sha2", version = "=0.10.9" }
+quick-xml = "0.42"
+rcgen = { version = "=0.14.12", default-features = false, features = ["aws_lc_rs"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "gzip"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "signal", "fs", "io-util"] }
+tokio-util = { version = "0.7", features = ["io"] }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs"] }
+# ZipIterable checks entry count before indexing and preserves duplicate names.
+zip = { version = "=9.9.0", default-features = false, features = ["deflate"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs", "net", "process", "system"] }
+tar = { version = "0.4", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+process-wrap = { version = "11.1", default-features = false, features = ["tokio1", "creation-flags", "job-object", "kill-on-drop"] }
+
+[lints]
+workspace = true

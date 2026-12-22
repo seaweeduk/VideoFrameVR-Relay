@@ -1,0 +1,36 @@
+[package]
+name = "relay-desktop"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "videoframevr-relay"
+path = "src/main.rs"
+
+[dependencies]
+aws-lc-rs = { version = "1", default-features = false, features = ["non-fips"] }
+flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
+openssl = { version = "=0.10.82", features = ["vendored"] }
+relay-core = { path = "../core" }
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+# Page fades need Rune's layer compositor. layer-effects also enables uber-shaders.
+rune = { git = "https://github.com/anomalyco/rune", rev = "47da6993ba58087973b8ed60e0597cd1f8c435b8", default-features = false, features = ["aat", "accessibility", "autohint", "cpu-boot", "dbus", "embedded-fonts", "icc", "jpeg", "layer-effects", "metal-backend", "native-file-dialog", "png", "tt-hinting", "wayland-csd-title", "webp", "x11"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "47da6993ba58087973b8ed60e0597cd1f8c435b8", default-features = false }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "47da6993ba58087973b8ed60e0597cd1f8c435b8" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", default-features = false }
+zip = { version = "=9.9.0", default-features = false }
+
+# A workspace of its own, so building the core never fetches or resolves Rune.
+[workspace]
+resolver = "3"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"

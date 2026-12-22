@@ -1,0 +1,978 @@
+//! Asking yt-dlp, and choosing among what it answers. Everything about a site's pages and
+//! formats is yt-dlp's job; ours is the arguments, the JSON it prints, and which of its
+//! formats suits a device.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use reqwest::Url;
+use serde::Deserialize;
+use tokio::time::Instant;
+
+use super::{Priority, Rescue, Tool, Tools};
+use crate::hls;
+use crate::log;
+use crate::model::{
+    Channel, Codec, Decode, Failure, Media, Projection, Quality, Reason, Served, Shape,
+};
+use crate::spherical;
+use crate::text;
+
+const SEARCH_LIMIT: Duration = Duration::from_secs(30);
+const LOOKUP_LIMIT: Duration = Duration::from_secs(60);
+/// Leave time for the reply inside the player's 30 second details request.
+pub(crate) const PLAYBACK_LIMIT: Duration = Duration::from_secs(25);
+/// How long a looked-up video is reused, so pressing the same card twice looks up once.
+const KEEP: Duration = Duration::from_secs(10 * 60);
+const KEEP_LIVE: Duration = Duration::from_secs(60);
+/// Signed addresses are never handed out closer than this to their end.
+const MARGIN: u64 = 30 * 60;
+
+/// One video, or a playlist of them, as yt-dlp's JSON describes it.
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct Video {
+    #[serde(default)]
+    pub(crate) id: String,
+    pub(crate) title: Option<String>,
+    /// The title as the site gives it; `title` has the date added for live streams.
+    pub(crate) fulltitle: Option<String>,
+    pub(crate) channel: Option<String>,
+    pub(crate) uploader: Option<String>,
+    pub(crate) channel_id: Option<String>,
+    pub(crate) duration: Option<f64>,
+    pub(crate) live_status: Option<String>,
+    pub(crate) thumbnail: Option<String>,
+    #[serde(default)]
+    pub(crate) thumbnails: Vec<Thumbnail>,
+    pub(crate) uploader_id: Option<String>,
+    pub(crate) extractor_key: Option<String>,
+    pub(crate) ie_key: Option<String>,
+    pub(crate) url: Option<String>,
+    pub(crate) release_timestamp: Option<i64>,
+    pub(crate) view_count: Option<u64>,
+    pub(crate) start_time: Option<f64>,
+    #[serde(rename = "_type")]
+    pub(crate) kind: Option<String>,
+    #[serde(default)]
+    pub(crate) formats: Vec<Format>,
+    #[serde(default)]
+    pub(crate) entries: Vec<Video>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Thumbnail {
+    pub(crate) url: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct Format {
+    pub(crate) url: Option<String>,
+    pub(crate) manifest_url: Option<String>,
+    pub(crate) protocol: Option<String>,
+    pub(crate) ext: Option<String>,
+    pub(crate) vcodec: Option<String>,
+    pub(crate) acodec: Option<String>,
+    pub(crate) height: Option<u32>,
+    pub(crate) width: Option<u32>,
+    pub(crate) fps: Option<f64>,
+    pub(crate) tbr: Option<f64>,
+    pub(crate) language: Option<String>,
+    /// Above zero for the sound a video was made with, below for its dubs.
+    pub(crate) language_preference: Option<f64>,
+    pub(crate) format_note: Option<String>,
+    /// yt-dlp's own rank among a video's formats: higher is better.
+    pub(crate) quality: Option<f64>,
+    /// `SDR`, or the kind of high dynamic range.
+    pub(crate) dynamic_range: Option<String>,
+    pub(crate) downloader_options: Option<DownloaderOptions>,
+    /// Earliest playback time, in Unix seconds, including any required preroll.
+    available_at: Option<f64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct DownloaderOptions {
+    /// The most bytes yt-dlp asks this format's site for in one request: longer requests
+    /// are slowed down there.
+    pub(crate) http_chunk_size: Option<u64>,
+}
+
+/// What a status run answered: the videos it read, and those it says cannot be read
+/// (private, removed). Any other video asked for got no answer this time.
+pub(crate) struct Statuses {
+    pub(crate) found: Vec<Video>,
+    pub(crate) unreadable: Vec<String>,
+    /// YouTube asked Relay to slow down: the run stopped there, and nothing it said
+    /// after the first good answers is about the videos.
+    pub(crate) throttled: bool,
+}
+
+/// yt-dlp's `live_status`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LiveStatus {
+    NotLive,
+    IsLive,
+    IsUpcoming,
+    WasLive,
+    PostLive,
+}
+
+impl Video {
+    /// A flat file for keyframes, even when the same size plays through HLS.
+    /// A VR video's flat render already shows one view, without a stereo crop.
+    pub(crate) fn preview(&self) -> Option<String> {
+        // The widest preview spans 58 cm at 1.46 m, about 23° at 32 pixels/degree.
+        const PREVIEW_WIDTH: u32 = 730;
+        self.formats
+            .iter()
+            .filter(|f| web_file(f) && !spherical(self, f))
+            .filter(|f| f.vcodec.as_deref() != Some("none"))
+            .filter(|f| request_bytes(f).is_none_or(|limit| limit >= 32 * 1024))
+            .filter_map(|f| Some((f.width?, f)))
+            .min_by_key(|&(w, f)| {
+                // Smallest that fits, else largest available. Prefer a light video-only file.
+                (
+                    w < PREVIEW_WIDTH,
+                    w.abs_diff(PREVIEW_WIDTH),
+                    f.acodec.as_deref() != Some("none"),
+                    f.tbr.unwrap_or(f64::MAX) as u64,
+                )
+            })
+            .and_then(|(_, f)| f.url.clone())
+    }
+
+    pub(crate) fn live(&self) -> Option<LiveStatus> {
+        serde_json::from_value(serde_json::Value::String(self.live_status.clone()?)).ok()
+    }
+
+    pub(crate) fn title(&self) -> Option<&str> {
+        self.fulltitle
+            .as_deref()
+            .or(self.title.as_deref())
+            .filter(|t| !t.is_empty())
+    }
+
+    pub(crate) fn by(&self) -> Option<&str> {
+        self.channel.as_deref().or(self.uploader.as_deref())
+    }
+
+    pub(crate) fn length(&self) -> Option<u32> {
+        self.duration
+            .filter(|d| d.is_finite() && *d > 0.0)
+            .map(|d| d.round() as u32)
+    }
+
+    pub(crate) fn is_playlist(&self) -> bool {
+        self.kind.as_deref() == Some("playlist")
+    }
+
+    /// The earliest end of a signed address among the formats, in Unix seconds.
+    fn expires(&self) -> Option<u64> {
+        self.formats
+            .iter()
+            .flat_map(|f| [f.url.as_deref(), f.manifest_url.as_deref()])
+            .chain([self.url.as_deref()])
+            .flatten()
+            .filter_map(expiry_in)
+            .min()
+    }
+}
+
+/// `expire=N` in a query, or `/expire/N/` in a path, as YouTube signs its addresses.
+fn expiry_in(url: &str) -> Option<u64> {
+    let at = url
+        .find("expire=")
+        .map(|i| i + 7)
+        .or_else(|| url.find("/expire/").map(|i| i + 8))?;
+    let digits: String = url[at..].chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
+/// Recent lookups by address, with when they stop being reused.
+type Kept = HashMap<String, (Instant, Arc<Video>)>;
+
+#[derive(Clone)]
+pub(crate) struct YtDlp {
+    tools: Tools,
+    http: reqwest::Client,
+    kept: Arc<Mutex<Kept>>,
+}
+
+impl YtDlp {
+    pub(crate) fn new(tools: Tools, http: reqwest::Client) -> YtDlp {
+        YtDlp {
+            tools,
+            http,
+            kept: Arc::default(),
+        }
+    }
+
+    /// Flat playlist positions are one-based and inclusive. Read one extra
+    /// entry so the last page doesn't advertise a dead end.
+    pub(crate) async fn page(
+        &self,
+        url: &str,
+        offset: usize,
+        count: usize,
+    ) -> Result<(Vec<Video>, bool), Failure> {
+        let range = format!("{}:{}", offset + 1, offset + count + 1);
+        let args = [
+            "--flat-playlist",
+            "--playlist-items",
+            &range,
+            "-J",
+            "--",
+            url,
+        ]
+        .map(String::from);
+        let out = self
+            .call(&args, Priority::Now, SEARCH_LIMIT)
+            .await?
+            .ok_or_else(text::unsupported_link)?;
+        let mut found: Video = parse(&out)?;
+        let more = found.entries.len() > count;
+        found.entries.truncate(count);
+        Ok((found.entries, more))
+    }
+
+    /// Everything about one video, formats included. Reused for a few minutes, and never
+    /// past the life of its signed addresses.
+    pub(crate) async fn video(&self, url: &str) -> Result<Arc<Video>, Failure> {
+        self.try_video(url)
+            .await?
+            .ok_or_else(text::unsupported_link)
+    }
+
+    /// Only an explicit unsupported URL leaves the page to another tool.
+    pub(crate) async fn try_video(&self, url: &str) -> Result<Option<Arc<Video>>, Failure> {
+        if let Some(video) = self.kept(url) {
+            return Ok(Some(video));
+        }
+        let args = ["-J", "--no-playlist", "--flat-playlist", "--", url].map(String::from);
+        let Some(out) = self.call(&args, Priority::Now, LOOKUP_LIMIT).await? else {
+            return Ok(None);
+        };
+        let video: Arc<Video> = Arc::new(parse(&out)?);
+        self.keep(url, &video);
+        Ok(Some(video))
+    }
+
+    pub(crate) fn forget_recording(&self, url: &str) {
+        let mut kept = self.kept.lock().unwrap_or_else(|p| p.into_inner());
+        if kept
+            .get(url)
+            .is_some_and(|(_, video)| video.live() != Some(LiveStatus::IsLive))
+        {
+            log::info(format_args!("Refreshing YouTube playback addresses"));
+            kept.remove(url);
+        }
+    }
+
+    fn kept(&self, url: &str) -> Option<Arc<Video>> {
+        let mut kept = self.kept.lock().unwrap_or_else(|p| p.into_inner());
+        kept.retain(|_, (until, _)| *until > Instant::now());
+        kept.get(url).map(|(_, video)| video.clone())
+    }
+
+    fn keep(&self, url: &str, video: &Arc<Video>) {
+        let mut keep = if video.live() == Some(LiveStatus::IsLive) {
+            KEEP_LIVE
+        } else {
+            KEEP
+        };
+        if let Some(expires) = video.expires() {
+            let left = expires.saturating_sub(unix_now()).saturating_sub(MARGIN);
+            keep = keep.min(Duration::from_secs(left));
+        }
+        if !keep.is_zero() {
+            let mut kept = self.kept.lock().unwrap_or_else(|p| p.into_inner());
+            kept.insert(url.to_owned(), (Instant::now() + keep, video.clone()));
+        }
+    }
+
+    /// The quick form: length and live state of many videos, without their formats. A run
+    /// that answered for none of them and failed (no network, throttled) is a failure.
+    pub(crate) async fn statuses(&self, ids: &[String]) -> Result<Statuses, Failure> {
+        let mut args: Vec<String> = [
+            "-j",
+            "--ignore-errors",
+            "--ignore-no-formats-error",
+            "--no-warnings",
+            "--extractor-args",
+            "youtube:skip=hls,dash;player_skip=js",
+            "--",
+        ]
+        .map(String::from)
+        .to_vec();
+        args.extend(ids.iter().cloned());
+        let limit = Duration::from_secs(20 + 10 * ids.len() as u64);
+        let (_, ran) = self
+            .tools
+            .ytdlp_until(&args, Priority::Background, limit, throttled)
+            .await?;
+        if ran.stopped {
+            log::warn(format_args!(
+                "YouTube is limiting status lookups: {}",
+                ran.stderr
+                    .lines()
+                    .rev()
+                    .find(|l| throttled(l))
+                    .unwrap_or_default()
+            ));
+        }
+        if !ran.stderr.trim().is_empty() {
+            log::info(format_args!("status lookup said: {}", ran.stderr.trim()));
+        }
+        let found: Vec<Video> = ran
+            .stdout
+            .split(|b| *b == b'\n')
+            .filter_map(|line| serde_json::from_slice::<Video>(line).ok())
+            .filter(|video| video.title.is_some())
+            .collect();
+        let unreadable: Vec<String> = ids
+            .iter()
+            .filter(|id| {
+                ran.stderr.lines().any(|line| {
+                    line.starts_with("ERROR:")
+                        && line.contains(&format!(" {id}:"))
+                        && !throttled(line)
+                        && !matches!(classify(line).0.reason, Reason::Network | Reason::Failed)
+                })
+            })
+            .cloned()
+            .collect();
+        if found.is_empty() && unreadable.is_empty() && !ran.success && !ran.stopped {
+            return Err(classify(&ran.stderr).0);
+        }
+        Ok(Statuses {
+            found,
+            unreadable,
+            throttled: ran.stopped,
+        })
+    }
+
+    /// The channel behind a link: a channel page, a handle, or one of its videos.
+    pub(crate) async fn channel(&self, url: &str) -> Result<(Channel, Option<String>), Failure> {
+        let args = ["-J", "--flat-playlist", "--playlist-end", "1", "--", url].map(String::from);
+        let out = self
+            .call(&args, Priority::Now, LOOKUP_LIMIT)
+            .await?
+            .ok_or_else(text::unsupported_link)?;
+        let found: Video = parse(&out)?;
+        let id = found.channel_id.clone().ok_or_else(text::not_a_channel)?;
+        let title = found.by().map(str::to_owned).unwrap_or_else(|| id.clone());
+        Ok((Channel { id, title }, found.uploader_id))
+    }
+
+    /// One choice per playable size, best first, and whether separate sound was refused.
+    /// A file can fill a gap in the playlist or beat it at the same size.
+    pub(crate) async fn media(
+        &self,
+        video: &Video,
+        decode: &Decode,
+    ) -> Result<(Vec<Quality>, bool), Failure> {
+        wait_for_playback(video).await?;
+        let mut direct = files(video, decode);
+        let (mut choices, refused, shape) = tokio::join!(
+            self.playlists(video, decode),
+            self.sound_refused(video, &direct),
+            self.spherical_shape(&direct)
+        );
+        if refused {
+            log::info(format_args!(
+                "YouTube refused separate audio; skipping paired files"
+            ));
+            direct.retain(|c| !matches!(c.media, Media::Address { sound: Some(_), .. }));
+            if choices.is_empty() && direct.is_empty() {
+                return Err(text::site_refused());
+            }
+        }
+        // A VR video's other files are a flat picture of one eye's view. So are a VR180
+        // video's playlists; a 360° video's are left to the headset: YouTube makes some
+        // flat and some a stretched sphere.
+        if video.formats.iter().any(|f| spherical(video, f)) {
+            if shape.is_none() && direct.iter().any(|c| c.spherical) {
+                log::info(format_args!(
+                    "couldn't read the VR file's header: its sizes go unlabelled"
+                ));
+            }
+            for c in &mut direct {
+                c.shape = if c.spherical {
+                    shape
+                } else {
+                    Some(Shape::FLAT)
+                };
+            }
+            if shape.is_some_and(|s| s.projection == Projection::Dome) {
+                for c in &mut choices {
+                    c.shape = Some(Shape::FLAT);
+                }
+            }
+        }
+        choices.extend(direct);
+        if !choices.is_empty() {
+            return Ok((qualities(choices), refused));
+        }
+        match (&video.url, video.formats.is_empty()) {
+            (Some(url), true) => Ok(Quality::only(Media::address(url.clone()))),
+            _ => unknown_codec(video, decode)
+                .map(|url| Quality::only(Media::address(url)))
+                .ok_or_else(text::nothing_plays),
+        }
+        .map(|qualities| (qualities, false))
+    }
+
+    /// Every paired picture uses the same sound file. YouTube can list it yet
+    /// refuse the first read. Check once alongside the master, before a pair
+    /// can displace a working playlist at the same height.
+    async fn sound_refused(&self, video: &Video, files: &[Candidate]) -> bool {
+        if video.extractor_key.as_deref() != Some("Youtube") {
+            return false;
+        }
+        let Some(url) = files.iter().find_map(|c| match &c.media {
+            Media::Address { sound, .. } => sound.as_deref(),
+            _ => None,
+        }) else {
+            return false;
+        };
+        // Timeouts and network errors say nothing about whether the headset can play it.
+        let response = self
+            .http
+            .get(url)
+            .header(reqwest::header::RANGE, "bytes=0-0")
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await;
+        if let Ok(r) = &response {
+            log::info(format_args!("YouTube audio check: {}", r.status()));
+            if !r.status().is_success() {
+                self.tools
+                    .0
+                    .log
+                    .record(format!("YouTube audio check: HTTP {}", r.status()));
+            }
+        }
+        response.is_ok_and(|r| matches!(r.status().as_u16(), 401 | 403 | 404 | 410))
+    }
+
+    /// How the tallest VR file's picture wraps around the viewer, from its header. A
+    /// video's VR files are made from one upload, so they share it. None when there is no
+    /// VR file, or the header can't be read in time or names nothing the headset draws.
+    async fn spherical_shape(&self, files: &[Candidate]) -> Option<Shape> {
+        const HEADER: usize = 16 * 1024;
+        let url = files
+            .iter()
+            .filter(|c| c.spherical)
+            .max_by_key(|c| c.step.height)
+            .and_then(|c| match &c.media {
+                Media::Address { url, .. } => Some(url),
+                Media::Served(_) => None,
+            })?;
+        let mut response = self
+            .http
+            .get(url)
+            .header(reqwest::header::RANGE, format!("bytes=0-{}", HEADER - 1))
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .ok()?;
+        // A site that ignores the range would send the whole file.
+        let mut head = Vec::with_capacity(HEADER);
+        while head.len() < HEADER {
+            match response.chunk().await {
+                Ok(Some(chunk)) => head.extend_from_slice(&chunk),
+                Ok(None) => break,
+                Err(_) => return None,
+            }
+        }
+        spherical::shape(&head)
+    }
+
+    async fn playlists(&self, video: &Video, decode: &Decode) -> Vec<Candidate> {
+        let own = own_sound(video);
+        for master in masters(video) {
+            match self.cut_master(master, decode, own.as_ref()).await {
+                Ok(Some(qualities)) => return qualities,
+                Ok(None) => {}
+                Err(e) => {
+                    if let Some(status) = e.status() {
+                        self.tools
+                            .0
+                            .log
+                            .record(format!("HLS master: HTTP {status}"));
+                    }
+                    log::warn(format_args!("reading an HLS master: {}", e.without_url()));
+                }
+            }
+        }
+        Vec::new()
+    }
+
+    /// Only the tallest needs its playlist now. Each lower step gets a new cut on demand.
+    async fn cut_master(
+        &self,
+        master: &str,
+        decode: &Decode,
+        own: Option<&hls::Sound<'_>>,
+    ) -> Result<Option<Vec<Candidate>>, reqwest::Error> {
+        if Url::parse(master).is_err() {
+            return Ok(None);
+        }
+        let response = self
+            .http
+            .get(master)
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await?
+            .error_for_status()?;
+        // Relative addresses are relative to where a redirect led, not to what was asked.
+        let base = response.url().clone();
+        let text = response.text().await?;
+        let Some(filtered) = hls::filter_master(&text, &base, decode, own) else {
+            return Ok(None);
+        };
+        let best = if filtered.changed {
+            Media::Served(Served::Playlist {
+                text: filtered.text,
+            })
+        } else {
+            Media::address(master.to_owned())
+        };
+        let mut steps = filtered.steps.into_iter();
+        let mut qualities = vec![Candidate::playlist(best, steps.next().unwrap_or_default())];
+        qualities.extend(steps.map(|step| {
+            Candidate::playlist(
+                Media::Served(Served::PlaylistAt {
+                    height: step.height,
+                }),
+                step,
+            )
+        }));
+        Ok(Some(qualities))
+    }
+
+    /// Runs yt-dlp; when it fails in a way a newer version might fix, updates and tries once
+    /// more, or tries the previous version and goes back to it if that one works.
+    async fn call(
+        &self,
+        args: &[String],
+        priority: Priority,
+        limit: Duration,
+    ) -> Result<Option<Vec<u8>>, Failure> {
+        let (failed, ran) = self.tools.ytdlp(args, priority, limit).await?;
+        if ran.success {
+            return Ok(Some(ran.stdout));
+        }
+        if args
+            .last()
+            .is_some_and(|url| unsupported_url(&ran.stderr, url))
+        {
+            return Ok(None);
+        }
+        let (failure, fixable) = classify(&ran.stderr);
+        self.tools
+            .0
+            .log
+            .record(format!("yt-dlp: {:?}", failure.reason));
+        log::warn(format_args!("yt-dlp: {failure}"));
+        if !fixable {
+            return Err(failure);
+        }
+        match self.tools.rescue(Tool::YtDlp, &failed).await {
+            Rescue::Updated => {
+                let (_, ran) = self.tools.ytdlp(args, priority, limit).await?;
+                if ran.success {
+                    return Ok(Some(ran.stdout));
+                }
+                Err(classify(&ran.stderr).0)
+            }
+            Rescue::TryPrevious(previous) => match self
+                .tools
+                .run_in(&previous.env, args, limit, |_| false)
+                .await
+            {
+                Ok(ran) if ran.success => {
+                    previous.roll_back().await;
+                    Ok(Some(ran.stdout))
+                }
+                _ => Err(failure),
+            },
+            Rescue::Nothing => Err(failure),
+        }
+    }
+}
+
+fn unsupported_url(stderr: &str, url: &str) -> bool {
+    let mut errors = stderr
+        .lines()
+        .filter_map(|line| line.strip_prefix("ERROR: "));
+    let Some(error) = errors.next() else {
+        return false;
+    };
+    let error = error.strip_prefix("[generic] ").unwrap_or(error);
+    errors.next().is_none() && error.strip_prefix("Unsupported URL: ") == Some(url)
+}
+
+fn parse<T: for<'a> Deserialize<'a>>(out: &[u8]) -> Result<T, Failure> {
+    serde_json::from_slice(out).map_err(|e| {
+        log::warn(format_args!("yt-dlp printed something unexpected: {e}"));
+        text::tools_broken()
+    })
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// The distinct HLS masters among the formats, in yt-dlp's order.
+fn masters(video: &Video) -> Vec<&str> {
+    let mut masters: Vec<&str> = Vec::new();
+    for format in &video.formats {
+        let hls = format
+            .protocol
+            .as_deref()
+            .is_some_and(|p| p.starts_with("m3u8"));
+        if let (true, Some(master)) = (hls, format.manifest_url.as_deref())
+            && !masters.contains(&master)
+        {
+            masters.push(master);
+        }
+    }
+    masters
+}
+
+/// The sound a video was made with, when its HLS master also offers dubs: the one yt-dlp
+/// prefers among them.
+fn own_sound(video: &Video) -> Option<hls::Sound<'_>> {
+    let preference = |f: &Format| f.language_preference.unwrap_or(0.0);
+    video
+        .formats
+        .iter()
+        .filter(|f| f.protocol.as_deref().is_some_and(|p| p.starts_with("m3u8")))
+        .filter(|f| f.vcodec.as_deref() == Some("none") && preference(f) > 0.0)
+        .max_by(|a, b| preference(a).total_cmp(&preference(b)))
+        .and_then(|f| {
+            Some(hls::Sound {
+                language: f.language.as_deref()?,
+                described: f.format_note.as_deref().unwrap_or_default(),
+            })
+        })
+}
+
+struct Candidate {
+    step: hls::Step,
+    media: Media,
+    playlist: bool,
+    /// A file YouTube marks as VR: a picture of the whole view, not a flat one.
+    spherical: bool,
+    shape: Option<Shape>,
+}
+
+impl Candidate {
+    fn playlist(media: Media, step: hls::Step) -> Candidate {
+        Candidate {
+            step,
+            media,
+            playlist: true,
+            spherical: false,
+            shape: None,
+        }
+    }
+}
+
+/// Whether yt-dlp marks a YouTube format as VR: YouTube's projection, `mesh` or `equi…`,
+/// among the words of its note.
+fn spherical(video: &Video, format: &Format) -> bool {
+    video.extractor_key.as_deref() == Some("Youtube")
+        && format.format_note.as_deref().is_some_and(|note| {
+            note.split(", ")
+                .any(|word| word == "mesh" || word.starts_with("equi"))
+        })
+}
+
+/// A first read before the preroll ends can get a 403 even on a good URL.
+/// All sizes go to the player together, including the ones used only on a switch.
+async fn wait_for_playback(video: &Video) -> Result<(), Failure> {
+    if video.extractor_key.as_deref() != Some("Youtube") || video.live() == Some(LiveStatus::IsLive)
+    {
+        return Ok(());
+    }
+    let Some(at) = video
+        .formats
+        .iter()
+        .filter_map(|f| f.available_at)
+        .reduce(f64::max)
+    else {
+        return Ok(());
+    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let wait = at - now.as_secs_f64();
+    if wait > PLAYBACK_LIMIT.as_secs_f64() {
+        return Err(text::lookup_timed_out());
+    }
+    if wait > 0.0 {
+        log::info(format_args!("Waiting {wait:.2}s for YouTube playback"));
+        tokio::time::sleep(Duration::from_secs_f64(wait)).await;
+    }
+    Ok(())
+}
+
+fn qualities(mut choices: Vec<Candidate>) -> Vec<Quality> {
+    let preference = hls::Preferences::new(choices.iter().map(|c| &c.step));
+    // A VR picture beats a flat one of the same size. When the picture is
+    // equivalent, keep the playlist for its dubs and captions. Among files
+    // prefer the more efficient codec.
+    choices.sort_by_key(|c| {
+        let s = &c.step;
+        std::cmp::Reverse((
+            s.height,
+            c.spherical,
+            preference.rank(s),
+            c.playlist,
+            s.codec.map(thrift),
+            s.bits,
+        ))
+    });
+    choices.dedup_by_key(|c| c.step.height);
+    if choices.len() > 1 {
+        choices.retain(|c| c.step.height > 0);
+    }
+    choices
+        .into_iter()
+        .map(|c| Quality {
+            media: c.media,
+            height: (c.step.height > 0).then_some(c.step.height),
+            fps: c.step.fps,
+            codec: c.step.codec,
+            shape: c.shape,
+        })
+        .collect()
+}
+
+/// Single files or, where supported, a picture paired with its original sound.
+fn files(video: &Video, decode: &Decode) -> Vec<Candidate> {
+    let own = if decode.separate_audio {
+        own_sound_file(video)
+    } else {
+        None
+    };
+    video
+        .formats
+        .iter()
+        .filter(|f| web_file(f) && fits(f, decode))
+        .filter_map(|f| {
+            let (codec, deep) =
+                hls::playable_codec(f.vcodec.as_deref()?, f.dynamic_range.as_deref(), decode)?;
+            let sound = if f.acodec.as_deref()? == "none" {
+                Some(own?)
+            } else {
+                None
+            };
+            Some(Candidate {
+                step: hls::Step {
+                    height: lines(f).or(f.height).unwrap_or(0),
+                    fps: rate(f),
+                    codec: Some(codec),
+                    deep,
+                    bits: (f.tbr.unwrap_or_default() * 1000.0) as u64,
+                },
+                media: Media::Address {
+                    url: f.url.clone()?,
+                    sound: sound.and_then(|s| s.url.clone()),
+                    request_bytes: [request_bytes(f), sound.and_then(request_bytes)]
+                        .into_iter()
+                        .flatten()
+                        .min(),
+                },
+                playlist: false,
+                spherical: spherical(video, f),
+                shape: None,
+            })
+        })
+        .collect()
+}
+
+/// The sound-only file to play beside a picture-only one: the sound the video was made
+/// with rather than a dub, then the one yt-dlp ranks best (which leaves out the copies with
+/// their loudness evened out), then the most bits.
+fn own_sound_file(video: &Video) -> Option<&Format> {
+    let rank = |f: &Format| {
+        (
+            f.language_preference.unwrap_or(0.0),
+            f.quality.unwrap_or(0.0),
+            f.tbr.unwrap_or(0.0),
+        )
+    };
+    video
+        .formats
+        .iter()
+        .filter(|f| web_file(f))
+        .filter(|f| f.vcodec.as_deref() == Some("none"))
+        .filter(|f| f.acodec.as_deref().is_some_and(|a| a != "none"))
+        .max_by(|a, b| {
+            rank(a)
+                .partial_cmp(&rank(b))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+}
+
+/// How few bits a codec needs for the same picture: higher needs fewer.
+fn thrift(codec: Codec) -> u8 {
+    match codec {
+        Codec::Av1 => 3,
+        Codec::Hevc => 2,
+        Codec::Vp9 => 1,
+        Codec::H264 => 0,
+    }
+}
+
+/// Lines of a format's shorter side, when it states its size.
+fn lines(format: &Format) -> Option<u32> {
+    Some(format.height?.min(format.width?))
+}
+
+fn rate(format: &Format) -> Option<u32> {
+    format
+        .fps
+        .filter(|fps| fps.is_finite() && *fps > 0.0)
+        .map(|fps| fps.round() as u32)
+}
+
+fn request_bytes(format: &Format) -> Option<u64> {
+    format.downloader_options.as_ref()?.http_chunk_size
+}
+
+/// The best single file that says nothing of its codecs (some sites' plain files), for when
+/// no file with a known codec suits the device. MP4 first: its picture is usually H.264.
+fn unknown_codec(video: &Video, decode: &Decode) -> Option<String> {
+    let unknown = |codec: &Option<String>| codec.as_deref().is_none_or(|c| c == "unknown");
+    let mp4 = |f: &Format| matches!(f.ext.as_deref(), Some("mp4" | "m4v" | "mov"));
+    video
+        .formats
+        .iter()
+        .filter(|f| web_file(f) && unknown(&f.vcodec) && f.acodec.as_deref() != Some("none"))
+        .filter(|f| fits(f, decode))
+        .max_by(|a, b| {
+            (mp4(a), a.height, a.tbr.unwrap_or(0.0))
+                .partial_cmp(&(mp4(b), b.height, b.tbr.unwrap_or(0.0)))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .and_then(|f| f.url.clone())
+}
+
+fn web_file(format: &Format) -> bool {
+    format.url.as_ref().is_some_and(|url| !url.is_empty())
+        && format
+            .protocol
+            .as_deref()
+            .is_some_and(|p| p == "https" || p == "http")
+}
+
+/// Whether a format's size and rate are within the device's limits, when it states them.
+fn fits(format: &Format, decode: &Decode) -> bool {
+    decode
+        .max_height
+        .is_none_or(|limit| lines(format).or(format.height).is_none_or(|h| h <= limit))
+        && decode
+            .max_fps
+            .is_none_or(|limit| format.fps.is_none_or(|fps| fps <= f64::from(limit) + 0.5))
+}
+
+/// Whether a line yt-dlp printed says the site wants fewer requests: HTTP 429, or a prompt
+/// to prove Relay is not a bot. Never an answer about a video.
+fn throttled(line: &str) -> bool {
+    let line = line.to_ascii_lowercase();
+    line.contains("http error 429")
+        || line.contains("too many requests")
+        || line.contains("not a bot")
+}
+
+/// What a failed run's error means for the user, and whether a newer yt-dlp might fix it.
+pub(crate) fn classify(stderr: &str) -> (Failure, bool) {
+    let error = stderr
+        .lines()
+        .rev()
+        .find(|line| line.starts_with("ERROR:"))
+        .unwrap_or(stderr)
+        .to_ascii_lowercase();
+    let has = |signs: &[&str]| signs.iter().any(|sign| error.contains(sign));
+    if has(&["private video"]) {
+        (text::gone_private(), false)
+    } else if has(&[
+        "video unavailable",
+        "has been removed",
+        "no longer available",
+        "account associated with this video has been terminated",
+        "does not exist",
+        "http error 404",
+    ]) {
+        (text::gone(), false)
+    } else if has(&[
+        "confirm your age",
+        "age-restricted",
+        "inappropriate for some users",
+    ]) {
+        (text::blocked_age(), false)
+    } else if has(&[
+        "not available in your country",
+        "blocked it in your country",
+        "geo restriction",
+        "geo-restrict",
+    ]) {
+        (text::blocked_region(), false)
+    } else if has(&[
+        "members-only",
+        "join this channel",
+        "requires payment",
+        "premium",
+        "rental",
+    ]) {
+        (text::blocked_paid(), false)
+    } else if has(&[
+        "drm protected",
+        "drm-protected",
+        "protected by drm",
+        "has drm",
+    ]) {
+        (text::protected_video(), false)
+    } else if has(&["logged-in", "login required", "--cookies", "sign in to"])
+        && !has(&["not a bot"])
+    {
+        (text::blocked_sign_in(), false)
+    } else if has(&["not a bot"]) {
+        (text::blocked_bot(), true)
+    } else if has(&[
+        "live event will begin",
+        "premieres in",
+        "is offline",
+        "not currently live",
+        "will begin in",
+    ]) {
+        (text::offline(), false)
+    } else if has(&["http error 403", "http error 406"]) {
+        (text::site_refused(), false)
+    } else if has(&["unsupported url", "is not a valid url"]) {
+        (text::unsupported_link(), false)
+    } else if has(&[
+        "getaddrinfo",
+        "name or service not known",
+        "temporary failure in name resolution",
+        "network is unreachable",
+        "connection refused",
+        "timed out",
+        "failed to resolve",
+    ]) {
+        (text::network(), false)
+    } else {
+        (
+            Failure::new(Reason::Failed, text::lookup_failed().message),
+            true,
+        )
+    }
+}

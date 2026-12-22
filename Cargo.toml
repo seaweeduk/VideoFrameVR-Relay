@@ -1,0 +1,18 @@
+# The core and its headless program. The desktop program is a workspace of its own (crates/desktop), so building,
+# checking or locking the core never fetches or resolves the window toolkit.
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/headless"]
+exclude = ["crates/desktop"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"

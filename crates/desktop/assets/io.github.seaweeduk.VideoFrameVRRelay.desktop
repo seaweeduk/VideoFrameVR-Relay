@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=VideoFrameVR Relay
+Comment=Watch videos and streams from this PC in your headset
+Exec=videoframevr-relay
+Icon=io.github.seaweeduk.VideoFrameVRRelay
+Terminal=false
+Categories=AudioVideo;Video;
+Keywords=VR;headset;YouTube;Twitch;video;
+StartupNotify=true
+StartupWMClass=io.github.seaweeduk.VideoFrameVRRelay

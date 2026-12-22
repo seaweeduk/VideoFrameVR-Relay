@@ -1,0 +1,65 @@
+name: Check Relay
+
+on:
+  pull_request:
+    paths:
+      - 'crates/**'
+      - 'Cargo.*'
+      - '.cargo/**'
+      - 'rust-toolchain.toml'
+      - 'packaging/**'
+      - '!packaging/**/*.md'
+      - 'package-linux.sh'
+      - '.github/workflows/ci.yml'
+      - '.github/workflows/release.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check formatting in both workspaces
+        if: runner.os == 'Linux'
+        run: |
+          cargo fmt --check
+          cargo fmt --check --manifest-path crates/desktop/Cargo.toml
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: clippy-${{ matrix.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'crates/desktop/Cargo.lock') }}
+      - name: Check both workspaces on x64
+        shell: pwsh
+        run: |
+          if ($IsWindows) { ./packaging/windows/build-env.ps1 }
+          cargo clippy --locked --all-targets -- -D warnings
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo clippy --locked --all-targets --manifest-path crates/desktop/Cargo.toml -- -D warnings
+      - name: Check the core and headless program on ARM64
+        if: runner.os == 'Linux'
+        run: |
+          rustup target add aarch64-unknown-linux-gnu
+          python3 -m venv "$RUNNER_TEMP/zig"
+          source "$RUNNER_TEMP/zig/bin/activate"
+          pip install --only-binary=:all: ziglang==0.15.2 cargo-zigbuild==0.22.1
+          cargo-zigbuild clippy --locked --target aarch64-unknown-linux-gnu.2.17 --all-targets -- -D warnings
