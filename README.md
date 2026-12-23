@@ -1,12 +1,17 @@
 <h1 align="center">
-  <img src=".github/readme/hero.jpg" alt="VideoFrameVR Relay on the screen at the Drive-in">
+  <img src=".github/readme/hero.png" alt="VideoFrameVR Relay. Blue and green light trails connect the play symbol to a VR headset.">
 </h1>
 
 <p align="center">
   <a href="https://github.com/seaweeduk/VideoFrameVR-Relay/releases/latest"><b>Download for PC</b></a> ·
-  <a href="#steam-frame">Steam Frame</a> ·
-  <a href="#get-help">Get help</a> ·
-  <a href="https://seaweeduk.github.io/VideoFrameVR/discord/">Discord</a>
+  <a href="#get-started">Get started</a> ·
+  <a href="#get-help">Get help</a>
+</p>
+
+<p align="center">
+  <a href="https://seaweeduk.github.io/VideoFrameVR/discord/">
+    <img src="https://img.shields.io/badge/Join%20the%20Discord-5865F2?style=for-the-badge&amp;logo=discord&amp;logoColor=white" alt="Join the Discord">
+  </a>
 </p>
 
 Watch **YouTube and Twitch** in [VideoFrameVR](https://github.com/seaweeduk/VideoFrameVR).
@@ -38,8 +43,12 @@ Relay downloads both tools on first use and keeps them up to date.
 
 ## Steam Frame
 
-To watch without a PC, choose **Set up** beside **This Frame**, then **Install**.
-Choose **Use this Frame** to start Relay. Allow about 350 MiB for the video tools.
+**Set up Relay entirely inside VideoFrameVR.** You don't need to use a PC,
+visit GitHub or download any files yourself.
+
+1. In **Settings → Relay**, choose **Set up** beside **This Frame**.
+2. Choose **Install**. VideoFrameVR downloads and installs Relay for you.
+3. Choose **Use this Frame** to start Relay. Allow about 350 MiB for the video tools.
 
 Open **Relay** in the sidebar to search YouTube.
 In **Sources**, add channels or sign in to Twitch.
@@ -243,8 +252,6 @@ See the [release workflow](.github/workflows/release.yml) for the linker and com
 ## License
 
 VideoFrameVR Relay is free software under the [MIT license](LICENSE).
-The banner combines a Relay title card with the Drive-in from
-[VideoFrameVR](https://github.com/seaweeduk/VideoFrameVR).
 
 If you turn on [SponsorBlock](https://sponsor.ajay.app/), Relay sends it the
 first five hex digits of a hash of the YouTube video ID to look up skip times.
