@@ -390,8 +390,8 @@ Status, sent on every change that matters and at least once a second while a vid
 - `failed` with `reason`: the app's own reason code for a failed open (`unreachable`, `refused`, `not_video`, `decoder_refused`, `gpu_memory`, `other`: the names the app's control socket uses), or Relay's `error.reason` passed back when the details said the video could not be found. `locked` when the app refused an `open` or a `control` because it is locked or in its first-run setup.
 - `atLive` (live streams only): false when the viewer is behind and "jump to live" is worth offering. It is the app's own judgement and holds through moments when it cannot measure.
 - `behindLive` is the app's estimate in seconds of how far behind the viewer is, from what its player has buffered ahead. Present only while that estimate can be trusted: absent just after an open, across a jump in the stream's clock, and after a pause long enough for the player to stop reading. A relay shows it when present and relies on `atLive` otherwise.
-- For a live stream `duration` is 0 and `currentTime` is the stream's own clock, which can jump by hours (at the end of an ad, for one). Relay shows no progress from them.
-- `loading`: the video is opening and has shown nothing yet. `buffering`: it has started and is waiting for data. A live stream may buffer for minutes (up to 300 s) without failing; that is not an end.
+- For a live stream `duration` is 0 and `currentTime` is the player's: the stream's own clock, which can jump by hours (at the end of an ad, for one), or the time since the feed's first moment. Relay shows no progress from them.
+- `loading`: the video is opening and has shown nothing yet. `currentTime` is 0 until the player knows its position. `buffering`: it has started and is waiting for data. A live stream may buffer for minutes (up to 300 s) without failing; that is not an end.
 - `playerState` 2 with `failed` false on a live stream means the stream ended.
 
 A headset card press has no PC `request`. If its details say the item cannot play, the app shows the sentence on the card and keeps any current playback and its status. The PC does not get a failure for a send it did not make.
@@ -413,7 +413,7 @@ The first starts chat for the open video, named by its `videoframevr.key`. The s
 
 - A connection has one chat at a time. A new request replaces the last, also for the same video.
 - Chat also ends when the connection closes, or when a status names another video or none.
-- The app stops chat when the tablet is hidden, the headset is taken off or asleep, the app is locked, or its first-run setup shows. It asks again afterwards, and after a reconnect.
+- The app stops chat when the headset is taken off or asleep, the app is locked, or its first-run setup shows. It also stops chat that is hidden, unless a controller button can show it while held: then the app reads on, so that chat is up to date at once. It asks again afterwards, and after a reconnect.
 - An `id` without chat gets the state `none`.
 
 Relay has nothing open for chat until the first request. It keeps a channel for 30 s after its last headset stopped or dropped, then closes the connection to the site and forgets the messages.
@@ -435,7 +435,7 @@ All fields but `type` and `id` are optional. Ignore a message whose `id` isn't t
 
 **`messages`** come in the order to show them. **Every message has `at`**, its place in the video in seconds on the clock of the status's `currentTime`. It is any finite number, also below zero, and never goes backwards until the next `restart`. Show a message once `currentTime` reaches its `at`, and not while `currentTime` is below it. That is the only rule for showing. Chat therefore pauses with the video and stays with a viewer who falls behind live.
 
-**`restart: true`** means: drop every message held and shown, then take this one. After a request it comes with the first messages or before them.
+**`restart: true`** means: drop every message held and shown, then take this one. After a request it comes with the first messages or before them. When chat was hidden or the same video opens again, the app can leave the messages it showed in place until as many new ones are there. Some of those can be the same, with the same `id`: show them once.
 
 **`removed`** applies to everything held and shown, before this message's `messages` are added. An entry is `{"id":…}` for one message, `{"user":…}` for all of a person's, or `{"all":true}`. At most 100 entries, more follow with the next answer.
 
@@ -445,14 +445,17 @@ Relay keeps the messages. The app holds only what it shows and the next few seco
 
 - Relay sends what is due up to 5 s after `currentTime`, each message once.
 - It restarts from the viewer's place, with the newest 50 messages up to `currentTime` and then everything after them, when
-  - it is the first answer to a request, so also after a reconnect,
-  - the video's clock changed,
+  - it has a place for the first time since the request, so also after a reconnect,
+  - messages get new places, because the video's clock changed or Relay can now tell them better,
   - `currentTime` went back by more than 2 s,
   - or more than 200 unsent messages are already due.
 - What doesn't fit in one message follows with the next answer, without another `restart`.
 - A removed message that wasn't sent yet is never sent.
 
-**A status with `loading` has no place.** Its `currentTime` can be 0. The app keeps the messages it shows while the same video opens again, until as many new ones are there. It leaves out any `restart` and `messages` that come before it knows the place, so Relay must send them again once the video plays.
+**A status with `loading` never gives messages a new place.** While they have none yet, Relay sends only `state`. When the same video opens again, Relay goes on answering by the clock from before. A `currentTime` of 0 then usually brings a `restart` with the wrong messages or none.
+
+- Until the player knows its position, the app ignores `restart` and `messages`, and takes `state` and `removed`. It drops the messages it holds that weren't due yet.
+- Once the video plays, Relay sends the messages that belong there. If the clock is still the same, they can come without `restart`.
 
 **A live stream can have two clocks at once.** Relay sees a jump in the stream's clock before the viewer's picture gets there. `at` always belongs to the clock that the picture in the last status is on. Relay moves to the next clock, with a `restart`, only when a status shows that the picture has crossed.
 
@@ -462,13 +465,13 @@ Relay keeps the messages. The app holds only what it shows and the next few seco
 
 | Field | |
 |---|---|
-| `id`, `user` | Opaque strings, at most 128 bytes. Only for `removed`. |
+| `id`, `user` | Opaque strings, at most 128 bytes. For `removed`, and `id` also to know a message that comes again. |
 | `name` | As the site shows it, 1 to 100 characters. |
 | `colour` | `#RRGGBB` as the site gave it. Absent when it gave none. The app adjusts it to its background. |
 | `at` | A number, see above. |
 | `parts` | 1 to 100, in order. A string is text. An object is a picture, or something newer. At most 500 characters of text in all. |
 
-Relay takes out control and direction characters and line breaks. The app cleans and limits again, because Relay can be another version.
+Relay takes out control and direction characters, and turns line breaks into spaces. The app cleans and limits again, because Relay can be another version.
 
 A picture part has `picture` (its key), `text` (the word it stands for) and `w` and `h`, whole numbers from 1 to 4096 that give its shape. `"over":true` draws it over the picture just before it, bottom edges and centres aligned. Its `text` begins with a space, so that an app without pictures shows two words. An app with pictures doesn't show that space. `"moves":true` says that it may move, so that more than one frame is worth asking for. **Until the app can draw pictures it shows `text`**, and later too whenever a picture can't be had.
 
@@ -503,12 +506,12 @@ An optional `text` beside it is Relay's sentence for the viewer, in Relay's lang
 | | |
 |---|---|
 | `key` | A picture part's `picture`: 1 to 100 letters, digits, `.`, `_` and `-` |
-| `height` | Rows in one frame, 16 to 128. The app asks for the height it draws |
+| `height` | Rows in one frame, 16 to 128 |
 | `frames` | The most frames the app takes, 1 to 60. **`1` asks for a still** |
 
-Both numbers are needed, else the answer is `400`. **This is how a headset says what it can take.** Nothing about it is in `hello` or in the details. Relay ignores anything else in the query that it doesn't know.
+Both numbers are needed and must be in range, else the answer is `400`. **This is how a headset says what it can take.** Nothing about it is in `hello` or in the details. Relay ignores anything else in the query that it doesn't know.
 
-A good order for the app: ask for a still first. When that is there and the part says `moves`, ask again with more frames, and only while the emote is on the tablet. The two requests can name different heights.
+A good order for the app: ask for a still first. When that is there and the part says `moves`, ask again with more frames, but only for emotes that are on the tablet or soon will be, and not while chat is hidden. The two requests can name different heights.
 
 **The answer is one PNG with all frames stacked, the first at the top, without gaps.** 8 bits a channel, sRGB, not interlaced, with ordinary (not premultiplied) alpha. It may have a palette. Every frame is whole and has the same size.
 
