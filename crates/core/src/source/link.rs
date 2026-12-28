@@ -238,6 +238,14 @@ pub(crate) async fn play(
     playable.audio_fallback = audio_fallback;
     if !live && entry.id.split().0 == super::youtube::NAME {
         playable.preview = video.preview();
+        // Until a long stream's recording is ready, YouTube plays only the last four hours of it.
+        // Times in the whole recording lead elsewhere there.
+        if video.live() == Some(LiveStatus::PostLive)
+            && video.length().is_some_and(|s| s > 4 * 3600)
+        {
+            playable.resume = false;
+            playable.start = None;
+        }
     }
     if let Some(title) = video.title() {
         title.clone_into(&mut playable.title);

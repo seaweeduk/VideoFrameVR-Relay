@@ -29,6 +29,15 @@ const KEEP_LIVE: Duration = Duration::from_secs(60);
 /// Signed addresses are never handed out closer than this to their end.
 const MARGIN: u64 = 30 * 60;
 
+/// What a lookup reads of a video and its formats: the fields below. For a stream that has just
+/// ended yt-dlp's whole answer also lists every piece of it, hundreds of megabytes.
+const VIDEO: &str = "%(.{id,title,fulltitle,channel,uploader,channel_id,duration,live_status,\
+    thumbnail,thumbnails,uploader_id,extractor_key,ie_key,url,release_timestamp,view_count,\
+    start_time,playlist_index})j";
+const FORMATS: &str = "%(formats.:.{url,manifest_url,protocol,ext,vcodec,acodec,height,width,fps,\
+    tbr,language,language_preference,format_note,quality,dynamic_range,downloader_options,\
+    available_at})j";
+
 /// One video, or a playlist of them, as yt-dlp's JSON describes it.
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct Video {
@@ -52,8 +61,8 @@ pub(crate) struct Video {
     pub(crate) release_timestamp: Option<i64>,
     pub(crate) view_count: Option<u64>,
     pub(crate) start_time: Option<f64>,
-    #[serde(rename = "_type")]
-    pub(crate) kind: Option<String>,
+    /// Its place in a playlist the link led to.
+    playlist_index: Option<u32>,
     #[serde(default)]
     pub(crate) formats: Vec<Format>,
     #[serde(default)]
@@ -164,7 +173,7 @@ impl Video {
     }
 
     pub(crate) fn is_playlist(&self) -> bool {
-        self.kind.as_deref() == Some("playlist")
+        self.playlist_index.is_some()
     }
 
     /// The earliest end of a signed address among the formats, in Unix seconds.
@@ -249,11 +258,33 @@ impl YtDlp {
         if let Some(video) = self.kept(url) {
             return Ok(Some(video));
         }
-        let args = ["-J", "--no-playlist", "--flat-playlist", "--", url].map(String::from);
+        let args = [
+            "--print",
+            VIDEO,
+            "--print",
+            FORMATS,
+            "--no-playlist",
+            "--flat-playlist",
+            "--playlist-end",
+            "1",
+            // For some hours after a stream, YouTube calls its recording incomplete.
+            "--extractor-args",
+            "youtube:formats=incomplete",
+            "--",
+            url,
+        ]
+        .map(String::from);
         let Some(out) = self.call(&args, Priority::Now, LOOKUP_LIMIT).await? else {
             return Ok(None);
         };
-        let video: Arc<Video> = Arc::new(parse(&out)?);
+        let mut lines = out.split(|&b| b == b'\n').filter(|line| !line.is_empty());
+        let (Some(video), Some(formats)) = (lines.next(), lines.next()) else {
+            // An empty playlist prints nothing.
+            return Err(text::playlist_link());
+        };
+        let mut video: Video = parse(video)?;
+        video.formats = parse(formats)?;
+        let video = Arc::new(video);
         self.keep(url, &video);
         Ok(Some(video))
     }
@@ -762,6 +793,11 @@ fn qualities(mut choices: Vec<Candidate>) -> Vec<Quality> {
 
 /// Single files or, where supported, a picture paired with its original sound.
 fn files(video: &Video, decode: &Decode) -> Vec<Candidate> {
+    // While a YouTube stream is live, its addresses each lead to a few seconds of it.
+    if video.extractor_key.as_deref() == Some("Youtube") && video.live() == Some(LiveStatus::IsLive)
+    {
+        return Vec::new();
+    }
     let own = if decode.separate_audio {
         own_sound_file(video)
     } else {
