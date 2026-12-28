@@ -144,13 +144,7 @@ pub(super) async fn download(
     limit: usize,
 ) -> Option<(StatusCode, Vec<u8>)> {
     let mut response = http.get(address).send().await.ok()?;
-    let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.ok()? {
-        if body.len() + chunk.len() > limit {
-            return None;
-        }
-        body.extend_from_slice(&chunk);
-    }
+    let body = crate::limited_body(&mut response, limit).await?;
     Some((response.status(), body))
 }
 

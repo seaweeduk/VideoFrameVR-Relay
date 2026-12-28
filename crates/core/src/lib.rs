@@ -42,3 +42,14 @@ pub const DISPLAY_NAME: &str = "VideoFrameVR Relay";
 /// tray icon, saved secrets and the name of Relay's own
 /// folders. Changing it orphans what earlier versions saved under the old one.
 pub const APP_ID: &str = "io.github.seaweeduk.VideoFrameVRRelay";
+
+async fn limited_body(response: &mut reqwest::Response, limit: usize) -> Option<Vec<u8>> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if body.len() + chunk.len() > limit {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Some(body)
+}

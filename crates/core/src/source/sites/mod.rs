@@ -6,7 +6,7 @@ use std::sync::{Arc, LazyLock};
 
 use reqwest::{Client, Url};
 
-use super::{About, Entry, Given, Pending, Source, file, link, twitch, youtube};
+use super::{About, Entry, Pending, Source, file, link, twitch, youtube};
 use crate::browse::{Card, Kind, MAX_CARDS, Next, Page, Request};
 use crate::model::{Decode, Failure, ItemId, Playable};
 use crate::{log, text};
@@ -297,12 +297,12 @@ struct Playback {
     links: Arc<link::Links>,
 }
 
-pub(crate) fn playback(links: &Arc<link::Links>) -> impl Iterator<Item = Box<dyn Source>> {
+pub(crate) fn playback(links: &Arc<link::Links>) -> impl Iterator<Item = Arc<dyn Source>> {
     registered().map(|site| {
-        Box::new(Playback {
+        Arc::new(Playback {
             site,
             links: links.clone(),
-        }) as Box<dyn Source>
+        }) as Arc<dyn Source>
     })
 }
 
@@ -313,14 +313,6 @@ impl Source for Playback {
     )]
     fn name(&self) -> &'static str {
         self.site.id
-    }
-
-    fn takes(&self, _: &Given<'_>) -> bool {
-        false
-    }
-
-    fn take<'a>(&'a self, _: &'a Given<'a>) -> Pending<'a, Result<Entry, Failure>> {
-        Box::pin(async { Err(text::unsupported_link()) })
     }
 
     fn rebuild(&self, key: &str) -> Option<Entry> {

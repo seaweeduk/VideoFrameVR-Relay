@@ -57,13 +57,7 @@ async fn fetch(client: &Client, id: &str) -> Option<Submissions> {
     if !response.status().is_success() {
         return None;
     }
-    let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.ok()? {
-        if body.len() + chunk.len() > 256 * 1024 {
-            return None;
-        }
-        body.extend_from_slice(&chunk);
-    }
+    let body = crate::limited_body(&mut response, 256 * 1024).await?;
     let videos: Vec<Value> = serde_json::from_slice(&body).ok()?;
     let video = videos.iter().find(|video| video["videoID"] == id)?;
     let rows = video["segments"].as_array()?;

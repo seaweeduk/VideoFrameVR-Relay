@@ -140,13 +140,7 @@ impl Helix {
         if !response.status().is_success() {
             return None;
         }
-        let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.ok()? {
-            if body.len() + chunk.len() > 256 * 1024 {
-                return None;
-            }
-            body.extend_from_slice(&chunk);
-        }
+        let body = crate::limited_body(&mut response, 256 * 1024).await?;
         let page: Page<serde_json::Value> = serde_json::from_slice(&body).ok()?;
         let video = page.data.iter().find(|video| video["id"] == id)?;
         let muted = video["muted_segments"].as_array()?;

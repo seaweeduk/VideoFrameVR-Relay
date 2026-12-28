@@ -14,7 +14,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-use super::{About, Entry, Given, Pending, Source};
+use super::{About, Entry, Pending, Source};
 use crate::model::{Decode, Failure, ItemId, Media, Playable, Quality, Served, ServedFile, Stream};
 use crate::text;
 
@@ -23,25 +23,16 @@ const CHUNK: u64 = 64 * 1024;
 
 pub(crate) struct Files;
 
+pub(super) async fn take(path: &Path) -> Result<Entry, Failure> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || entry(&path))
+        .await
+        .map_err(|_| text::file_unreadable())?
+}
+
 impl Source for Files {
     fn name(&self) -> &'static str {
         NAME
-    }
-
-    fn takes(&self, given: &Given<'_>) -> bool {
-        matches!(given, Given::File(_))
-    }
-
-    fn take<'a>(&'a self, given: &'a Given<'a>) -> Pending<'a, Result<Entry, Failure>> {
-        Box::pin(async move {
-            let Given::File(path) = given else {
-                return Err(text::unsupported_link());
-            };
-            let path = path.to_path_buf();
-            tokio::task::spawn_blocking(move || entry(&path))
-                .await
-                .map_err(|_| text::file_unreadable())?
-        })
     }
 
     fn playable<'a>(

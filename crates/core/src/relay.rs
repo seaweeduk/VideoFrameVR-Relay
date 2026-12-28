@@ -244,11 +244,11 @@ impl Relay {
                 mode,
             ));
             let links = Arc::new(Links::new(ytdlp, http, tools.clone()));
-            let mut sources: Vec<Box<dyn Source>> = vec![
-                Box::new(twitch.clone()),
-                Box::new(youtube.clone()),
-                Box::new(Files),
-                Box::new(links.clone()),
+            let mut sources: Vec<Arc<dyn Source>> = vec![
+                twitch.clone(),
+                youtube.clone(),
+                Arc::new(Files),
+                links.clone(),
             ];
             sources.extend(sites::playback(&links));
             let sources = Arc::new(Sources::new(sources));
@@ -405,9 +405,10 @@ pub(crate) enum Input {
         to: chat::Writer,
         reply: oneshot::Sender<Option<Pending<'static, Option<String>>>>,
     },
-    /// A source's lists, with its own state when it has some to show, taken in together.
-    Source {
-        view: Option<View>,
+    Headsets(Vec<Headset>),
+    Twitch(TwitchView),
+    YouTube {
+        view: Option<YouTubeView>,
         lists: Vec<(ListId, ListStatus, Vec<Entry>)>,
     },
     Job {
@@ -421,13 +422,6 @@ pub(crate) enum Input {
     },
     Tools(ToolsState),
     Tick,
-}
-
-/// A source's own part of the snapshot.
-pub(crate) enum View {
-    YouTube(YouTubeView),
-    Twitch(TwitchView),
-    Headsets(Vec<Headset>),
 }
 
 /// What the core is asked for an answer rather than told: the state, and how a device plays
@@ -520,10 +514,7 @@ impl Publish {
 
     /// The headsets' part of the snapshot.
     pub(crate) fn headsets(&self, view: Vec<Headset>) {
-        self.send(Input::Source {
-            view: Some(View::Headsets(view)),
-            lists: Vec::new(),
-        });
+        self.send(Input::Headsets(view));
     }
 
     /// YouTube's lists, and its own state when it changed, taken in together.
@@ -532,17 +523,11 @@ impl Publish {
         view: Option<YouTubeView>,
         lists: Vec<(ListId, ListStatus, Vec<Entry>)>,
     ) {
-        let _ = self.inbox.send(Input::Source {
-            view: view.map(View::YouTube),
-            lists,
-        });
+        self.send(Input::YouTube { view, lists });
     }
 
     pub(crate) fn twitch(&self, view: TwitchView) {
-        let _ = self.inbox.send(Input::Source {
-            view: Some(View::Twitch(view)),
-            lists: Vec::new(),
-        });
+        self.send(Input::Twitch(view));
     }
 
     /// Finishes the job a command started.
@@ -658,15 +643,12 @@ impl Core {
                 let entry = self.entry(&id);
                 let _ = reply.send(entry.and_then(|entry| self.sources.chat(&entry, to)));
             }
-            Input::Source { view, lists } => {
-                match view {
-                    Some(View::YouTube(view)) => {
-                        self.catalog.channels(&view.channels);
-                        self.snapshot.youtube = view;
-                    }
-                    Some(View::Twitch(view)) => self.snapshot.twitch = view,
-                    Some(View::Headsets(view)) => self.snapshot.headsets = view,
-                    None => {}
+            Input::Headsets(view) => self.snapshot.headsets = view,
+            Input::Twitch(view) => self.snapshot.twitch = view,
+            Input::YouTube { view, lists } => {
+                if let Some(view) = view {
+                    self.catalog.channels(&view.channels);
+                    self.snapshot.youtube = view;
                 }
                 for (id, status, entries) in lists {
                     self.catalog.publish(id, status, entries);

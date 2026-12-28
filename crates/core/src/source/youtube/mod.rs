@@ -19,7 +19,7 @@ pub(crate) use self::membership::{Contribution, ExchangeError, Revision};
 pub(crate) use self::search::{FORMATS, LENGTHS, PERIODS, SORTS, Search};
 pub(crate) use self::subscriptions::Exchange;
 use super::link::{self, entry_from};
-use super::{About, Entry, Given, Pending, SegmentLookup, Source};
+use super::{About, Entry, Pending, SegmentLookup, Source};
 use crate::lookup::ytdlp::{LiveStatus, PLAYBACK_LIMIT, Video, YtDlp};
 use crate::model::{Decode, Failure, ItemId, Playable, YouTubeCommand};
 use crate::relay::Publish;
@@ -167,21 +167,17 @@ impl Source for YouTube {
         NAME
     }
 
-    fn takes(&self, given: &Given<'_>) -> bool {
-        matches!(given, Given::Link(url) if is_youtube(url))
-    }
-
-    fn take<'a>(&'a self, given: &'a Given<'a>) -> Pending<'a, Result<Entry, Failure>> {
-        Box::pin(async move {
-            let Given::Link(url) = given else {
-                return Err(text::unsupported_link());
-            };
+    fn take<'a>(&'a self, url: &'a Url) -> Option<Pending<'a, Result<Entry, Failure>>> {
+        if !is_youtube(url) {
+            return None;
+        }
+        Some(Box::pin(async move {
             let video = self.ytdlp.video(url.as_str()).await?;
             let id = ItemId::new(NAME, &video.id).ok_or_else(text::playlist_link)?;
             let mut entry = entry_from(&video, id, url.as_str())?;
             entry.picture = Some(picture(&video.id));
             Ok(entry)
-        })
+        }))
     }
 
     fn rebuild(&self, key: &str) -> Option<Entry> {

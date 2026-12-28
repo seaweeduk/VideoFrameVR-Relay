@@ -21,7 +21,7 @@ pub(crate) use self::browse::{Cursor, ORDERS};
 use self::helix::{Helix, Page, Stream as HelixStream};
 use super::link::{self, entry_from};
 use super::live::Live as LiveFeeds;
-use super::{About, Entry, Given, Pending, SegmentLookup, Segments, Source};
+use super::{About, Entry, Pending, SegmentLookup, Segments, Source};
 use crate::chat::Writer;
 use crate::lookup::Tools;
 use crate::lookup::streamlink::Site;
@@ -263,16 +263,10 @@ impl Source for Twitch {
         NAME
     }
 
-    fn takes(&self, given: &Given<'_>) -> bool {
-        matches!(given, Given::Link(url) if parse_link(url).is_some())
-    }
-
-    fn take<'a>(&'a self, given: &'a Given<'a>) -> Pending<'a, Result<Entry, Failure>> {
-        Box::pin(async move {
-            let Given::Link(url) = given else {
-                return Err(text::unsupported_link());
-            };
-            let (key, locator) = match parse_link(url).ok_or_else(text::unsupported_link)? {
+    fn take<'a>(&'a self, url: &'a Url) -> Option<Pending<'a, Result<Entry, Failure>>> {
+        let link = parse_link(url)?;
+        Some(Box::pin(async move {
+            let (key, locator) = match link {
                 Link::Live(login) => return self.take_live(&login).await,
                 Link::Video(id) => {
                     let mut locator = lists::video_url(&id);
@@ -286,7 +280,7 @@ impl Source for Twitch {
             let id = ItemId::new(NAME, &key).ok_or_else(text::unsupported_link)?;
             let video = self.ytdlp.video(&locator).await?;
             entry_from(&video, id, &locator)
-        })
+        }))
     }
 
     fn rebuild(&self, key: &str) -> Option<Entry> {

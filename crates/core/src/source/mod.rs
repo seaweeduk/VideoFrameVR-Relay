@@ -1,4 +1,4 @@
-//! Where videos come from. Each source answers whether a pasted link or a chosen file is
+//! Where videos come from. Each source answers whether a pasted link is
 //! its to take, and how a device plays
 //! one of its items. Lists a source keeps (subscriptions, follows) it publishes itself.
 
@@ -10,8 +10,8 @@ pub(crate) mod twitch;
 pub(crate) mod youtube;
 
 use std::future::Future;
-use std::path::Path;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::Url;
@@ -174,12 +174,6 @@ impl Entry {
     }
 }
 
-/// Something the user handed over to play.
-pub(crate) enum Given<'a> {
-    Link(&'a Url),
-    File(&'a Path),
-}
-
 #[derive(Default)]
 pub(crate) struct Segments {
     muted: Vec<Segment>,
@@ -196,11 +190,10 @@ pub(crate) trait Source: Send + Sync {
     /// Items of this source have ids `<name>.<key>`.
     fn name(&self) -> &'static str;
 
-    /// Whether a pasted link or a chosen file is this source's to take.
-    fn takes(&self, given: &Given<'_>) -> bool;
-
-    /// Turns what the user gave into an item.
-    fn take<'a>(&'a self, given: &'a Given<'a>) -> Pending<'a, Result<Entry, Failure>>;
+    /// Turns a pasted link into an item. Only `None` leaves it to the next source.
+    fn take<'a>(&'a self, _url: &'a Url) -> Option<Pending<'a, Result<Entry, Failure>>> {
+        None
+    }
 
     /// An item from its key alone, for sources whose ids say everything (a video id).
     fn rebuild(&self, _key: &str) -> Option<Entry> {
@@ -237,54 +230,11 @@ pub(crate) trait Source: Send + Sync {
     }
 }
 
-/// A source shared with whoever sends it its own commands.
-impl<S: Source> Source for std::sync::Arc<S> {
-    fn name(&self) -> &'static str {
-        (**self).name()
-    }
-
-    fn takes(&self, given: &Given<'_>) -> bool {
-        (**self).takes(given)
-    }
-
-    fn take<'a>(&'a self, given: &'a Given<'a>) -> Pending<'a, Result<Entry, Failure>> {
-        (**self).take(given)
-    }
-
-    fn rebuild(&self, key: &str) -> Option<Entry> {
-        (**self).rebuild(key)
-    }
-
-    fn playable<'a>(
-        &'a self,
-        entry: &'a Entry,
-        decode: &'a Decode,
-    ) -> Pending<'a, Result<Playable, Failure>> {
-        (**self).playable(entry, decode)
-    }
-
-    fn segments<'a>(&'a self, entry: &'a Entry, sponsorblock: bool) -> Option<SegmentLookup<'a>> {
-        (**self).segments(entry, sponsorblock)
-    }
-
-    fn serve<'a>(
-        &'a self,
-        entry: &'a Entry,
-        decode: &'a Decode,
-    ) -> Option<Pending<'a, Result<Stream, Failure>>> {
-        (**self).serve(entry, decode)
-    }
-
-    fn chat(&self, entry: &Entry, to: chat::Writer) -> Option<Pending<'static, Option<String>>> {
-        (**self).chat(entry, to)
-    }
-}
-
 /// Every source, in the order they are asked whether a link is theirs.
-pub(crate) struct Sources(Vec<Box<dyn Source>>);
+pub(crate) struct Sources(Vec<Arc<dyn Source>>);
 
 impl Sources {
-    pub(crate) fn new(sources: Vec<Box<dyn Source>>) -> Sources {
+    pub(crate) fn new(sources: Vec<Arc<dyn Source>>) -> Sources {
         Sources(sources)
     }
 
@@ -293,21 +243,16 @@ impl Sources {
     }
 
     pub(crate) async fn take(&self, target: &Target) -> Result<Entry, Failure> {
-        let url;
-        let given = match target {
-            Target::Link { url: text } => {
-                url = link::parse(text)?;
-                Given::Link(&url)
-            }
-            Target::File { path } => Given::File(path),
+        let url = match target {
+            Target::Link { url } => link::parse(url)?,
+            Target::File { path } => return file::take(path).await,
             Target::Item { .. } => return Err(text::item_gone()),
         };
-        let source = self
-            .0
+        self.0
             .iter()
-            .find(|source| source.takes(&given))
-            .ok_or_else(text::unsupported_link)?;
-        source.take(&given).await
+            .find_map(|source| source.take(&url))
+            .ok_or_else(text::unsupported_link)?
+            .await
     }
 
     pub(crate) fn rebuild(&self, id: &ItemId) -> Option<Entry> {

@@ -6,7 +6,7 @@ use reqwest::Url;
 use sha2::{Digest, Sha256};
 
 use super::live::Live;
-use super::{About, Entry, Given, Pending, Source};
+use super::{About, Entry, Pending, Source};
 use crate::hls::{self, Growth};
 use crate::lookup::Tools;
 use crate::lookup::install::hex;
@@ -85,16 +85,9 @@ impl Source for Links {
         NAME
     }
 
-    fn takes(&self, given: &Given<'_>) -> bool {
-        matches!(given, Given::Link(_))
-    }
-
-    fn take<'a>(&'a self, given: &'a Given<'a>) -> Pending<'a, Result<Entry, Failure>> {
-        Box::pin(async move {
-            let Given::Link(url) = given else {
-                return Err(text::unsupported_link());
-            };
-            let mut address = (*url).clone();
+    fn take<'a>(&'a self, url: &'a Url) -> Option<Pending<'a, Result<Entry, Failure>>> {
+        Some(Box::pin(async move {
+            let mut address = url.clone();
             address.set_fragment(None);
             if is_media(url) {
                 let name = url
@@ -129,7 +122,7 @@ impl Source for Links {
             );
             let id = hashed_id(NAME, &key).ok_or_else(text::unsupported_link)?;
             entry_from(&video, id, address.as_str())
-        })
+        }))
     }
 
     fn playable<'a>(
@@ -190,13 +183,7 @@ async fn playlist(http: &reqwest::Client, url: &Url) -> Option<(Url, String)> {
         return None;
     }
     let base = response.url().clone();
-    let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.ok()? {
-        body.extend_from_slice(&chunk);
-        if body.len() > PLAYLIST_LIMIT {
-            return None;
-        }
-    }
+    let body = crate::limited_body(&mut response, PLAYLIST_LIMIT).await?;
     Some((base, String::from_utf8(body).ok()?))
 }
 
