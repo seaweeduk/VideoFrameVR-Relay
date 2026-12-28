@@ -3,7 +3,7 @@
 //! data. Nothing goes on `PATH`, nothing needs admin rights, no system Python or tool is used.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -28,11 +28,18 @@ impl Tool {
 
     fn wanted(self) -> &'static str {
         match self {
-            Self::YtDlp => "yt-dlp[default,curl-cffi,deno]\n",
-            Self::Streamlink => "streamlink\n",
+            Self::YtDlp => "yt-dlp[default,curl-cffi,deno]",
+            Self::Streamlink => "streamlink",
         }
     }
 }
+
+/// How many days a package has to be out before Relay installs it, so that a bad one can be
+/// found and withdrawn first.
+const WAIT_DAYS: u64 = 10;
+/// These don't wait: YouTube and Twitch stop working until they follow a change there.
+/// yt-dlp asks for one exact version of yt-dlp-ejs.
+const FRESH: [&str; 3] = ["yt-dlp", "yt-dlp-ejs", "streamlink"];
 
 const PYTHON: &str = "3.13";
 const UV_VERSION: &str = "0.13.13";
@@ -146,11 +153,32 @@ impl Env {
 
     fn streamlink_version(&self) -> Option<String> {
         let requirements = std::fs::read_to_string(self.requirements()).ok()?;
-        let version = requirements
-            .lines()
-            .find_map(|line| line.strip_prefix("streamlink=="))?;
-        Some(version.split_whitespace().next()?.to_owned())
+        version_in(&requirements, Tool::Streamlink).map(str::to_owned)
     }
+
+    /// Packages published after this moment were left out of this environment.
+    fn cutoff(&self) -> Option<SystemTime> {
+        std::fs::metadata(self.requirements())
+            .and_then(|file| file.modified())
+            .ok()
+    }
+}
+
+/// The version of `tool` that `requirements` name.
+fn version_in(requirements: &str, tool: Tool) -> Option<&str> {
+    let prefix = format!("{}==", tool.name());
+    requirements
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix))?
+        .split_whitespace()
+        .next()
+}
+
+/// The packages to install, each with its version and hashes.
+pub(super) struct Packages {
+    pub(super) requirements: String,
+    /// Those published later were left out, except [`FRESH`] ones.
+    cutoff: SystemTime,
 }
 
 /// Which environment is in use, and the one before it for a roll-back.
@@ -359,32 +387,75 @@ impl Layout {
             .map(drop)
     }
 
-    /// The newest versions of the tools, each with the hashes the package index publishes.
+    /// The newest version of the tool, with packages that have been out for [`WAIT_DAYS`].
+    /// When it needs a newer one, the wait gets shorter until it can be had. Packages that
+    /// `current` already has stay, however new they are.
+    pub(super) async fn resolve(
+        &self,
+        tool: Tool,
+        current: Option<&Env>,
+    ) -> Result<Packages, StageError> {
+        let now = SystemTime::now();
+        let newest = self.compile(tool, tool.wanted(), None).await?;
+        let version = version_in(&newest, tool)
+            .ok_or_else(|| StageError::Broken(format!("no {} to install", tool.name())))?;
+        let wanted = format!("{}=={version}", tool.wanted());
+        let had = current
+            .and_then(Env::cutoff)
+            .and_then(|cutoff| now.duration_since(cutoff).ok())
+            .unwrap_or(Duration::MAX);
+        for days in (1..=WAIT_DAYS).rev() {
+            let wait = Duration::from_secs(days * 24 * 60 * 60).min(had);
+            match self.compile(tool, &wanted, Some(wait)).await {
+                Ok(requirements) => {
+                    return Ok(Packages {
+                        requirements,
+                        cutoff: now - wait,
+                    });
+                }
+                // uv's words when the packages can't go together.
+                Err(StageError::Broken(why)) if why.contains("No solution found") => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(Packages {
+            requirements: newest,
+            cutoff: now,
+        })
+    }
+
+    /// The versions that `wanted` comes to, each with the hashes the package index publishes.
     /// Built packages only, here and at install: building a source package would run its own
     /// code before any hash is checked.
-    pub(super) async fn resolve(&self, tool: Tool) -> Result<String, StageError> {
-        let wanted = self.root.join(format!("wanted-{}.txt", tool.name()));
-        write_atomic(&wanted, tool.wanted().as_bytes())
-            .map_err(|e| StageError::Broken(e.to_string()))?;
-        let wanted = wanted.to_string_lossy().into_owned();
-        let ran = self
-            .run_uv(
-                &[
-                    "pip",
-                    "compile",
-                    "--quiet",
-                    "--generate-hashes",
-                    "--only-binary",
-                    ":all:",
-                    "--no-header",
-                    "--no-annotate",
-                    "--python",
-                    PYTHON,
-                    &wanted,
-                ],
-                Duration::from_secs(120),
-            )
-            .await?;
+    async fn compile(
+        &self,
+        tool: Tool,
+        wanted: &str,
+        wait: Option<Duration>,
+    ) -> Result<String, StageError> {
+        let file = self.root.join(format!("wanted-{}.txt", tool.name()));
+        write_atomic(&file, wanted.as_bytes()).map_err(|e| StageError::Broken(e.to_string()))?;
+        let mut args: Vec<String> = [
+            "pip",
+            "compile",
+            "--quiet",
+            "--generate-hashes",
+            "--only-binary",
+            ":all:",
+            "--no-header",
+            "--no-annotate",
+            "--python",
+            PYTHON,
+            &file.to_string_lossy(),
+        ]
+        .map(str::to_owned)
+        .into();
+        if let Some(wait) = wait {
+            args.push(format!("--exclude-newer={} seconds", wait.as_secs()));
+            args.extend(FRESH.map(|name| format!("--exclude-newer-package={name}=false")));
+        }
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let ran = self.run_uv(&args, Duration::from_secs(120)).await?;
         String::from_utf8(ran.stdout).map_err(|e| StageError::Broken(e.to_string()))
     }
 
@@ -408,9 +479,9 @@ impl Layout {
         }
     }
 
-    /// Step 3: a new environment with exactly `requirements`, every download checked against
+    /// Step 3: a new environment with exactly `packages`, every download checked against
     /// its hash. It is not in use until [`Layout::activate`].
-    pub(super) async fn build(&self, tool: Tool, requirements: &str) -> Result<Env, StageError> {
+    pub(super) async fn build(&self, tool: Tool, packages: &Packages) -> Result<Env, StageError> {
         let broken = |e: std::io::Error| StageError::Broken(e.to_string());
         create_private_dir(&self.envs()).map_err(broken)?;
         let id = getrandom::u64().map_err(|e| StageError::Broken(e.to_string()))?;
@@ -423,7 +494,13 @@ impl Layout {
                 Duration::from_secs(600),
             )
             .await?;
-            write_atomic(&env.requirements(), requirements.as_bytes()).map_err(broken)?;
+            write_atomic(&env.requirements(), packages.requirements.as_bytes()).map_err(broken)?;
+            // For `Env::cutoff`. Earlier versions of Relay left the time of the install, which
+            // is right for them: they took the newest packages.
+            let _ = std::fs::File::options()
+                .write(true)
+                .open(env.requirements())
+                .and_then(|file| file.set_modified(packages.cutoff));
             let requirements = env.requirements().to_string_lossy().into_owned();
             self.run_uv(
                 &[

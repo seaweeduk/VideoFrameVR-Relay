@@ -559,15 +559,15 @@ impl Tools {
         let layout = &self.0.layout;
         let name = tool.name();
         self.prepare(tool, current.is_none()).await?;
-        let requirements = layout.resolve(tool).await?;
-        if current.is_some_and(|env| env.same_packages(&requirements)) {
+        let packages = layout.resolve(tool, current).await?;
+        if current.is_some_and(|env| env.same_packages(&packages.requirements)) {
             return Ok(Checked::Current);
         }
         // The last try may have left the new downloads there.
         if let Some(current) = current.filter(|_| !again) {
-            layout.drop_replaced(current, &requirements).await;
+            layout.drop_replaced(current, &packages.requirements).await;
         }
-        let env = layout.build(tool, &requirements).await?;
+        let env = layout.build(tool, &packages).await?;
         let old = current.map_or("none", |env| env.version.as_str());
         let versions = format!("{name} {old} -> {}", env.version);
         if let Err(failure) = self.prove(tool, &env).await {
