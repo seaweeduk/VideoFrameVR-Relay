@@ -24,8 +24,8 @@ use serde_json::{Value, json};
 use tokio::sync::{Notify, SetOnce, watch};
 
 use self::emotes::Emotes;
-use self::pictures::Pictures;
-pub(crate) use self::pictures::{Picture, TWITCH};
+use self::pictures::{Finished, Pictures};
+pub(crate) use self::pictures::{Picture, Prepared, TWITCH};
 use self::place::Place;
 use crate::model::{ItemId, Status};
 use crate::relay::Asks;
@@ -264,6 +264,7 @@ struct Channel {
     emotes: Mutex<Emotes>,
     /// For the emote services. `None` leaves chat without pictures.
     http: Option<Client>,
+    moving: Arc<tokio::sync::Mutex<Finished>>,
 }
 
 impl Channel {
@@ -310,6 +311,7 @@ impl Chats {
                 room: SetOnce::new(),
                 emotes: Mutex::default(),
                 http: pictures::client(),
+                moving: Arc::default(),
             });
             let run = run(
                 self.asks.clone(),
@@ -334,15 +336,15 @@ impl Chats {
         }
     }
 
-    /// A picture that a message kept here names, as a PNG of `height` rows.
-    pub(crate) async fn picture(&self, key: &str, height: u32) -> Option<Vec<u8>> {
+    /// A picture that a message kept here names, with `height` rows and at most `frames` frames.
+    pub(crate) async fn picture(&self, key: &str, height: u32, frames: u32) -> Option<Prepared> {
         let channels: Vec<_> = lock(&self.channels).values().cloned().collect();
-        let named = |channel: &Arc<Channel>| {
-            let picture = channel.log().picture(key)?;
-            Some((channel.http.clone()?, picture))
-        };
-        let (http, picture) = channels.iter().find_map(named)?;
-        self.pictures.get(&http, &picture, height).await
+        let (channel, picture) = channels
+            .iter()
+            .find_map(|channel| Some((channel, channel.log().picture(key)?)))?;
+        let (http, moving) = (channel.http.as_ref()?, &channel.moving);
+        let pictures = &self.pictures;
+        pictures.get(http, moving, &picture, height, frames).await
     }
 }
 

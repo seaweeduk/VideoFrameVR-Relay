@@ -1714,6 +1714,7 @@ dependencies = [
  "directories",
  "flate2",
  "getrandom 0.4.4",
+ "gif",
  "image",
  "mdns-sd",
  "opaque-ke",
