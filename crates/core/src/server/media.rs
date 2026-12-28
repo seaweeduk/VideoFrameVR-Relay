@@ -68,7 +68,7 @@ pub(super) async fn serve(
 }
 
 /// The value of `name` in an address's query.
-fn query<'a>(uri: &'a Uri, name: &str) -> Option<&'a str> {
+pub(super) fn query<'a>(uri: &'a Uri, name: &str) -> Option<&'a str> {
     uri.query()?
         .split('&')
         .filter_map(|pair| pair.split_once('='))

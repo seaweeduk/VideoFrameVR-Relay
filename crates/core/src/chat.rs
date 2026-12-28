@@ -6,17 +6,26 @@
 //! connects, reads, and connects again when it has to. If it ends by itself, there is no
 //! chat, and it can give a sentence why. Everything else is done here, for every source
 //! alike: cleaning and limiting text, places in the video, what each headset gets and when.
+//!
+//! A source cuts a message into text and the site's own emotes. When it also names the
+//! [room](Writer::room), words that 7TV and BetterTTV have a picture for become pictures too.
 
+mod emotes;
+mod pictures;
 mod place;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use reqwest::Client;
 use serde::Serialize;
 use serde_json::{Value, json};
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Notify, SetOnce, watch};
 
+use self::emotes::Emotes;
+use self::pictures::Pictures;
+pub(crate) use self::pictures::{Picture, TWITCH};
 use self::place::Place;
 use crate::model::{ItemId, Status};
 use crate::relay::Asks;
@@ -58,29 +67,35 @@ pub(crate) struct Message {
     /// `#RRGGBB`; anything else counts as none.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub(crate) colour: String,
-    #[serde(skip)]
-    pub(crate) text: String,
+    pub(crate) parts: Vec<Part>,
+}
+
+/// A piece of a message, in reading order.
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum Part {
+    Text(String),
+    Picture(Picture),
 }
 
 impl Message {
-    fn clean(mut self) -> Option<Message> {
+    fn clean(mut self, emotes: &Emotes) -> Option<Message> {
         let opaque = |id: &str| !id.is_empty() && id.len() <= ID_BYTES;
-        self.name = clean(&self.name, NAME_CHARS);
-        self.text = clean(&self.text, TEXT_CHARS);
+        self.name = clean(&self.name, NAME_CHARS).trim().into();
+        self.parts = emotes.parts(self.parts);
         let colour = self.colour.strip_prefix('#').unwrap_or_default();
         if colour.len() != 6 || !colour.bytes().all(|b| b.is_ascii_hexdigit()) {
             self.colour = String::new();
         }
         let whole = opaque(&self.id) && opaque(&self.user);
-        (whole && !self.name.is_empty() && !self.text.is_empty()).then_some(self)
+        (whole && !self.name.is_empty() && !self.parts.is_empty()).then_some(self)
     }
 }
 
-/// One line of at most `limit` characters, without what could disturb the text around it:
+/// At most `limit` characters on one line, without what could disturb the text around them:
 /// control characters, and marks that change the direction of writing or show nothing.
 fn clean(text: &str, limit: usize) -> String {
-    let kept: String = text
-        .chars()
+    text.chars()
         .filter_map(|c| match c {
             '\t' | '\n' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}' => Some(' '),
             '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' => None,
@@ -89,8 +104,7 @@ fn clean(text: &str, limit: usize) -> String {
             c => Some(c),
         })
         .take(limit)
-        .collect();
-    kept.trim().to_owned()
+        .collect()
 }
 
 /// What a site took away.
@@ -134,7 +148,8 @@ pub(crate) struct Writer(Arc<Channel>);
 
 impl Writer {
     pub(crate) fn say(&self, message: Message) {
-        if let Some(message) = message.clean() {
+        let message = message.clean(&lock(&self.0.emotes));
+        if let Some(message) = message {
             self.0.log().say(message);
         }
     }
@@ -145,6 +160,13 @@ impl Writer {
 
     pub(crate) fn state(&self, state: State) {
         self.0.log().state = state;
+    }
+
+    /// Names the channel by its number on `site`, once that is known, to get its emotes.
+    pub(crate) fn room(&self, site: &str, number: &str) {
+        if (1..=20).contains(&number.len()) && number.bytes().all(|b| b.is_ascii_digit()) {
+            let _ = self.0.room.set(format!("{site}/{number}"));
+        }
     }
 }
 
@@ -190,7 +212,7 @@ impl Log {
             return;
         }
         self.room -= 1.0;
-        let bytes = size_of::<Kept>() + size(&message) + message.text.len();
+        let bytes = size_of::<Kept>() + size_of_val(&message.parts[..]) + size(&message);
         let number = self.number();
         self.bytes += bytes;
         self.messages.push_back(Kept {
@@ -205,6 +227,15 @@ impl Log {
             };
             self.bytes -= oldest.bytes;
         }
+    }
+
+    fn picture(&self, key: &str) -> Option<Picture> {
+        let messages = self.messages.iter().rev();
+        let mut parts = messages.flat_map(|kept| &kept.message.parts);
+        parts.find_map(|part| match part {
+            Part::Picture(picture) if picture.key() == key => Some(picture.clone()),
+            _ => None,
+        })
     }
 
     /// Headsets hear only of removals that took something away here: they hold nothing else.
@@ -229,6 +260,10 @@ struct Channel {
     /// Each headset holds a receiver.
     readers: watch::Sender<()>,
     joined: Notify,
+    room: SetOnce<String>,
+    emotes: Mutex<Emotes>,
+    /// For the emote services. `None` leaves chat without pictures.
+    http: Option<Client>,
 }
 
 impl Channel {
@@ -243,6 +278,7 @@ type Channels = Mutex<HashMap<ItemId, Arc<Channel>>>;
 pub(crate) struct Chats {
     asks: Asks,
     channels: Arc<Channels>,
+    pictures: Pictures,
 }
 
 impl Chats {
@@ -250,6 +286,7 @@ impl Chats {
         Chats {
             asks,
             channels: Arc::default(),
+            pictures: Pictures::new(),
         }
     }
 
@@ -270,6 +307,9 @@ impl Chats {
                 }),
                 readers: watch::Sender::new(()),
                 joined: Notify::new(),
+                room: SetOnce::new(),
+                emotes: Mutex::default(),
+                http: pictures::client(),
             });
             let run = run(
                 self.asks.clone(),
@@ -292,6 +332,17 @@ impl Chats {
             next: 0,
             removed: 0,
         }
+    }
+
+    /// A picture that a message kept here names, as a PNG of `height` rows.
+    pub(crate) async fn picture(&self, key: &str, height: u32) -> Option<Vec<u8>> {
+        let channels: Vec<_> = lock(&self.channels).values().cloned().collect();
+        let named = |channel: &Arc<Channel>| {
+            let picture = channel.log().picture(key)?;
+            Some((channel.http.clone()?, picture))
+        };
+        let (http, picture) = channels.iter().find_map(named)?;
+        self.pictures.get(&http, &picture, height).await
     }
 }
 
@@ -316,9 +367,16 @@ async fn run(asks: Asks, channels: Arc<Channels>, item: ItemId, channel: Arc<Cha
             }
         }
     };
+    let emotes = async {
+        if let Some(http) = &channel.http {
+            emotes::fetch(http, channel.room.wait().await, &channel.emotes).await;
+        }
+        std::future::pending().await
+    };
     tokio::select! {
         () = read => {}
         () = unwatched => {}
+        () = emotes => {}
     }
 }
 
@@ -361,7 +419,6 @@ struct Placed<'a> {
     #[serde(flatten)]
     message: &'a Message,
     at: f64,
-    parts: [&'a str; 1],
 }
 
 fn size(value: &impl Serialize) -> usize {
@@ -424,7 +481,6 @@ impl Reader {
                 let placed = Placed {
                     message: &kept.message,
                     at: (at * 100.0).round() / 100.0,
-                    parts: [&kept.message.text],
                 };
                 let size = size(&placed);
                 if at > position + AHEAD || kept.number > until || size > room {

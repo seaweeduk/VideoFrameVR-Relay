@@ -4,6 +4,7 @@
 //! before anything is read from them.
 
 mod browse;
+mod chat;
 mod deovr;
 mod link;
 mod media;
@@ -65,6 +66,7 @@ pub(crate) fn start(
         .route("/media/{item}/{name}", get(media::serve))
         .route("/vfvr/v1/link", get(link::connect))
         .route("/vfvr/v1/browse", post(browse::page))
+        .route("/vfvr/v1/chat/picture/{key}", get(chat::picture))
         .route("/vfvr/v1/subscriptions", post(subscriptions::exchange))
         .with_state(Arc::new(Shared {
             lan: mode == Serve::Lan,

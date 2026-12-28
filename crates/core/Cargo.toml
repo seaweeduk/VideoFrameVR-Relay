@@ -10,6 +10,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 directories = "6"
 flate2 = "1"
 getrandom = "0.4"
+image = { version = "=0.25.10", default-features = false, features = ["gif", "png", "webp"] }
 mdns-sd = { version = "0.22", default-features = false }
 opaque-ke = { version = "=4.0.1", default-features = false, features = ["ristretto255"] }
 rand = { version = "=0.8.8", default-features = false, features = ["getrandom"] }

@@ -13,7 +13,7 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls::ClientConfig;
 use tokio_rustls::rustls::pki_types::ServerName;
 
-use crate::chat::{Message, Removed, State, Writer};
+use crate::chat::{Message, Part, Picture, Removed, State, TWITCH, Writer};
 use crate::{log, text};
 
 const HOST: &str = "irc.chat.twitch.tv";
@@ -95,7 +95,10 @@ async fn listen(
         };
         match line.command {
             "PING" => send(&mut stream, &format!("PONG :{}\r\n", line.text)).await?,
-            "ROOMSTATE" => to.state(State::Ready),
+            "ROOMSTATE" => {
+                to.room(TWITCH, line.tag("room-id"));
+                to.state(State::Ready);
+            }
             // A notice addressed to nobody comes before the channel is joined.
             "NOTICE" if line.target == "*" => return Ok(()),
             "RECONNECT" => return Err(io::Error::other("asked to connect again")),
@@ -188,7 +191,42 @@ impl<'a> Line<'a> {
             user: self.tag("user-id").into(),
             name: name.replace("\\s", " "),
             colour: self.tag("color").into(),
-            text: text.into(),
+            parts: parts(text, self.tag("emotes")),
         }
     }
+}
+
+/// Cuts out Twitch's own emotes. `emotes` is `ID:FIRST-LAST,FIRST-LAST/ID:FIRST-LAST`, counted
+/// in characters.
+fn parts(text: &str, emotes: &str) -> Vec<Part> {
+    let mut places = Vec::new();
+    for (id, at) in emotes.split('/').filter_map(|emote| emote.split_once(':')) {
+        for (first, last) in at.split(',').filter_map(|place| place.split_once('-')) {
+            if let (Ok(first), Ok(last)) = (first.parse::<u16>(), last.parse::<u16>()) {
+                places.push((usize::from(first), usize::from(last) + 1, id));
+            }
+        }
+    }
+    places.sort_unstable();
+    let mut parts = Vec::new();
+    let mut text = text.chars();
+    let mut at = 0;
+    for (first, end, id) in places {
+        if first < at || end <= first {
+            continue;
+        }
+        parts.push(Part::Text(text.by_ref().take(first - at).collect()));
+        let word: String = text.by_ref().take(end - first).collect();
+        at = end;
+        parts.push(match Picture::new(TWITCH, id, word.clone(), None) {
+            Some(mut picture) => {
+                // The newer ids can be either, and nothing tells which.
+                picture.moves = id.starts_with("emotesv2_");
+                Part::Picture(picture)
+            }
+            None => Part::Text(word),
+        });
+    }
+    parts.push(Part::Text(text.collect()));
+    parts
 }

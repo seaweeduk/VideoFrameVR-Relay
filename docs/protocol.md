@@ -143,6 +143,7 @@ Discovery is public and unauthenticated. Connect to the private address using th
 |---|---|
 | `GET /deovr` | The source directory. Add `?collections=1` to include sources with collections. |
 | `POST /vfvr/v1/browse` | One page of results for this headset |
+| `GET /vfvr/v1/chat/picture/{key}` | A picture in a chat message: see [Pictures](#pictures) |
 | `GET /deovr/video/{item}` | One video's details, resolved when asked |
 | `GET /media/...` | Things Relay serves itself: local files (byte ranges, `HEAD`, one range per request), rewritten HLS playlists, live feeds. `h=LINES` in the query asks for a picture of no more than that many lines. A failure answers 404 (gone or offline), 415 (nothing this device plays) or 502 (anything else), with Relay's sentence as plain text, for other clients and logs: a player does not pass the body on, so the app shows its own reason. |
 | `GET /vfvr/v1/link` | WebSocket: pairing, then the connection |
@@ -464,7 +465,7 @@ Relay keeps the messages. The app holds only what it shows and the next few seco
 
 Relay takes out control and direction characters and line breaks. The app cleans and limits again, because Relay can be another version.
 
-A picture part has `picture` (its key), `text` (the word it stands for) and `w` and `h`, whole numbers from 1 to 4096 that give its shape. `"over":true` draws it over the picture just before it, bottom edges and centres aligned. **Until the app can draw pictures it shows `text`**, and later too whenever a picture can't be had. Relay doesn't send picture parts yet: for now an emote is a word in the text.
+A picture part has `picture` (its key), `text` (the word it stands for) and `w` and `h`, whole numbers from 1 to 4096 that give its shape. `"over":true` draws it over the picture just before it, bottom edges and centres aligned. Its `text` begins with a space, so that an app without pictures shows two words. An app with pictures doesn't show that space. `"moves":true` says that it may move, so that more than one frame is worth asking for. **Until the app can draw pictures it shows `text`**, and later too whenever a picture can't be had.
 
 Both ends ignore unknown fields. A part of an unknown kind is shown as its `text`, or left out if it has none. A message that breaks these rules is skipped, not the whole answer.
 
@@ -490,12 +491,47 @@ An optional `text` beside it is Relay's sentence for the viewer, in Relay's lang
 | Relay's memory of a channel | The newest 10,000 messages, at most 4 MiB. That is 12 minutes at 13 a second. A viewer further behind finds a gap |
 | The app | Holds the newest 1,000 |
 
+### Pictures
+
+`GET /vfvr/v1/chat/picture/{key}?height=64&frames=1`, with the usual `Authorization` header.
+
+| | |
+|---|---|
+| `key` | A picture part's `picture`: 1 to 100 letters, digits, `.`, `_` and `-` |
+| `height` | Rows in one frame, 16 to 128. The app asks for the height it draws |
+| `frames` | The most frames the app takes, 1 to 60. **`1` asks for a still** |
+
+Both numbers are needed, else the answer is `400`. **This is how a headset says what it can take.** Nothing about it is in `hello` or in the details. Relay ignores anything else in the query that it doesn't know.
+
+A good order for the app: ask for a still first. When that is there and the part says `moves`, ask again with more frames, and only while the emote is on the tablet. The two requests can name different heights.
+
+**The answer is one PNG with all frames stacked, the first at the top, without gaps.** 8 bits a channel, sRGB, not interlaced, with ordinary (not premultiplied) alpha. It may have a palette. Every frame is whole and has the same size.
+
+| Header | |
+|---|---|
+| `X-VideoFrameVR-Frames` | How many frames, from 1 to the number asked for |
+| `X-VideoFrameVR-Step` | How long each frame shows, 20 to 1,000 whole milliseconds. Absent for one frame |
+
+- The PNG is exactly `height` × frames rows high. It is at most four times `height` wide and at most 4 MiB.
+- Its shape can differ a little from `w` and `h` in the message. The app fits it into the room it kept.
+- **Relay may always send fewer frames than asked for, and never more.** One frame is always a right answer. A Relay that can't do moving pictures sends just that.
+- A still of a moving picture is its first frame that isn't empty.
+- A picture under one key never changes. The app keeps it under key, height and frames for as long as it likes.
+
+**Other forms later.** PNG is the form that both sides always know. A later app that reads others too can say so with one more field in the query, such as `forms=NAME,NAME`. A Relay that doesn't know the field sends PNG, and one that does may send another form only if the app named it. `Content-Type` says what came. So a form can be added on either side at any time, and no older version notices.
+
+**Moving:** the app shows frame `floor(t / step) mod frames`, over and over. `t` is one clock for all pictures on the tablet, and it runs only while the video does. Relay has no part in it: once a picture is there, nothing is sent for it to move.
+
+Relay answers within 20 s, and only for keys of a chat it has open. Anything that isn't a right answer, whatever the reason, means the same to the app: it keeps showing `text`, and asks again after a minute at the earliest, when a new message uses the picture.
+
 ### Old and new together
 
 | | Old Relay | New Relay |
 |---|---|---|
 | Old app | No chat | Ignores `videoframevr.chat`, never asks, gets no chat messages |
 | New app | No field in the details, so no chat is offered | Chat |
+
+An app that can't draw pictures shows their words. A Relay that can't make moving ones sends one frame, whatever the app asks for.
 
 Several headsets can watch the same channel. Relay reads it once, and each headset has its own place in it.
 
