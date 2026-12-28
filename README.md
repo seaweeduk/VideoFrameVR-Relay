@@ -16,6 +16,7 @@
 
 Watch **YouTube and Twitch** in [VideoFrameVR](https://github.com/seaweeduk/VideoFrameVR).
 Search in your headset, catch up on subscriptions or see who's live.
+Read a live Twitch stream's chat, emotes included.
 Steam Frame can run Relay on its own. For PC VR, use the Windows or Linux
 app below.
 
@@ -37,6 +38,7 @@ without needing changes to VideoFrameVR itself.
 ## Get started
 
 Relay needs [VideoFrameVR 1.0 or later](https://github.com/seaweeduk/VideoFrameVR/releases/latest).
+Live chat needs a version newer than 1.0.1.
 
 In VideoFrameVR, open **Settings → Relay** and turn on **Use Relay**.
 Relay downloads both tools on first use and keeps them up to date.
@@ -96,8 +98,9 @@ Some sites require a sign-in or use copy protection.
 Open **Sources** where Relay is running.
 
 **YouTube:** Add a channel link or `@handle`, or import your subscriptions
-with Google Takeout. You sign in to Google in your browser. Relay gets a copy
-of the list and can't change your subscriptions on YouTube.
+with Google Takeout. On **This Frame**, a channel's name works too. You sign
+in to Google in your browser. Relay gets a copy of the list and can't change
+your subscriptions on YouTube.
 
 1. Open [Google Takeout](https://takeout.google.com/settings/takeout/custom/youtube)
    and click your profile picture in the top right. Choose the account or
@@ -122,7 +125,10 @@ This combines the lists and syncs future additions and removals when you connect
 **Stop sharing** keeps both copies.
 
 **Twitch:** Sign in separately on each Relay to search Twitch and see who
-you follow. You can send public Twitch links from a PC without signing in.
+you follow. You can send public Twitch links from a PC and read live chat
+without signing in. For chat's emotes, Relay sends [7TV](https://7tv.app) and
+[BetterTTV](https://betterttv.com) the channel's Twitch ID and downloads the
+pictures from them.
 
 </details>
 
