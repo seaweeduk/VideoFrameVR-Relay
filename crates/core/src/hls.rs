@@ -78,9 +78,9 @@ pub struct Sound<'a> {
     pub described: &'a str,
 }
 
-/// Keeps the best playable size and variants without size information, keeps the audio,
-/// video and subtitle groups they use and drops the others, and makes every address absolute
-/// against `base` (the address the master was finally fetched from) so the result can be
+/// Keeps the best variant of the best playable size and those without size information, keeps
+/// the audio, video and subtitle groups they use and drops the others, and makes every address
+/// absolute against `base` (the address the master was finally fetched from) so the result can be
 /// served from anywhere. Addresses that are not `http` or `https` are dropped with what they
 /// belong to, and so are variants whose absolute address is in `missing`. In each audio group
 /// that has `own`, it becomes the default. `None` when the text is not a master playlist, or
@@ -136,8 +136,8 @@ pub fn filter_master(
         return None;
     }
 
-    // The player opens every rendition in the master, including audio groups
-    // used only by lower qualities. Keep those out until the viewer asks.
+    // The player opens everything in the master before it shows a picture, also the same
+    // size in another codec and audio groups used only by lower qualities. Keep those out.
     let steps = steps(&sized, &mut keep_line);
     for (index, line) in lines.iter().enumerate() {
         if keep_line[index]
@@ -234,7 +234,7 @@ fn steps(sized: &[(usize, usize, Step)], keep: &mut [bool]) -> Vec<Step> {
         return Vec::new();
     };
     for &(line, uri, step) in sized {
-        if step.height != winner.height || step.deep != winner.deep || step.fps != winner.fps {
+        if step != winner {
             keep[line] = false;
             keep[uri] = false;
         }

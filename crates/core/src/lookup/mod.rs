@@ -412,12 +412,14 @@ impl Tools {
         limit: Duration,
         stop: fn(&str) -> bool,
     ) -> Result<Ran, Failure> {
-        let mut command = self.0.layout.command(&env.program(Tool::YtDlp));
+        let mut command = self.0.layout.command(&env.python());
         command
             .env("PYTHONIOENCODING", "utf-8")
             .env("PYTHONUTF8", "1")
             .env_remove("PYTHONPATH")
             .env_remove("PYTHONHOME")
+            .args(["-P", "-c", include_str!("ytdlp.py")])
+            .arg(env.cache())
             .args([
                 "--ignore-config",
                 "--no-plugin-dirs",
@@ -426,8 +428,6 @@ impl Tools {
             ])
             .arg("--js-runtimes")
             .arg(format!("deno:{}", env.deno().display()))
-            .arg("--cache-dir")
-            .arg(self.0.layout.ytdlp_cache())
             .args(args);
         process::run_until(command, limit, stop).await.map_err(|e| {
             log::warn(format_args!("yt-dlp {}: {e}", args.join(" ")));

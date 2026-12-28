@@ -132,6 +132,15 @@ impl Env {
         self.dir.join(BIN).join(format!("deno{EXE}"))
     }
 
+    pub(super) fn python(&self) -> PathBuf {
+        self.dir.join(BIN).join(format!("python{EXE}"))
+    }
+
+    /// yt-dlp's cache. Another version may not be able to read it, so each has its own.
+    pub(super) fn cache(&self) -> PathBuf {
+        self.dir.join("cache")
+    }
+
     fn requirements(&self) -> PathBuf {
         self.dir.join("requirements.txt")
     }
@@ -215,10 +224,6 @@ impl Layout {
 
     fn envs(&self) -> PathBuf {
         self.root.join("envs")
-    }
-
-    pub(crate) fn ytdlp_cache(&self) -> PathBuf {
-        self.root.join("yt-dlp-cache")
     }
 
     pub(crate) fn streamlink_cache(&self) -> PathBuf {
