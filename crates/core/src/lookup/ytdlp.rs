@@ -234,24 +234,43 @@ impl YtDlp {
         offset: usize,
         count: usize,
     ) -> Result<(Vec<Video>, bool), Failure> {
-        let range = format!("{}:{}", offset + 1, offset + count + 1);
-        let args = [
-            "--flat-playlist",
-            "--playlist-items",
-            &range,
-            "-J",
-            "--",
-            url,
-        ]
-        .map(String::from);
-        let out = self
-            .call(&args, Priority::Now, SEARCH_LIMIT)
+        let mut found = self
+            .entries(url, offset + 1, offset + count + 1, &[])
             .await?
             .ok_or_else(text::unsupported_link)?;
-        let mut found: Video = parse(&out)?;
-        let more = found.entries.len() > count;
-        found.entries.truncate(count);
-        Ok((found.entries, more))
+        let more = found.len() > count;
+        found.truncate(count);
+        Ok((found, more))
+    }
+
+    /// The first `count` videos on a channel's tab, all of them or a failure. A channel
+    /// without that tab has none.
+    pub(crate) async fn tab(&self, url: &str, count: usize) -> Result<Vec<Video>, Failure> {
+        let complete = ["--extractor-args", "youtube:raise_incomplete_data=1"];
+        Ok(self
+            .entries(url, 1, count, &complete)
+            .await?
+            .unwrap_or_default())
+    }
+
+    async fn entries(
+        &self,
+        url: &str,
+        first: usize,
+        last: usize,
+        more: &[&str],
+    ) -> Result<Option<Vec<Video>>, Failure> {
+        let range = format!("{first}:{last}");
+        let list = ["--flat-playlist", "--playlist-items", &range, "-J"];
+        let args: Vec<_> = [&list, more, &["--", url]]
+            .concat()
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let Some(out) = self.call(&args, Priority::Now, SEARCH_LIMIT).await? else {
+            return Ok(None);
+        };
+        Ok(Some(parse::<Video>(&out)?.entries))
     }
 
     /// Everything about one video, formats included. Reused for a few minutes, and never
@@ -653,6 +672,7 @@ impl YtDlp {
         if args
             .last()
             .is_some_and(|url| unsupported_url(&ran.stderr, url))
+            || error_line(&ran.stderr).contains(NO_SHORTS_TAB)
         {
             return Ok(None);
         }
@@ -1015,6 +1035,7 @@ fn throttled(line: &str) -> bool {
 
 /// In yt-dlp's error when YouTube refuses a request as a bot's.
 const TAKEN_FOR_A_BOT: &str = "not a bot";
+const NO_SHORTS_TAB: &str = "does not have a shorts tab";
 
 /// What a failed run's error means for the user, and whether a newer yt-dlp might fix it.
 pub(crate) fn classify(stderr: &str) -> (Failure, bool) {

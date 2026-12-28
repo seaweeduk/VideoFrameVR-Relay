@@ -56,6 +56,16 @@ impl Request {
         self.source == twitch::NAME
             && (self.kind == Kind::Category || (self.kind == Kind::Root && self.section == "top"))
     }
+
+    /// Whether this listing can leave out Shorts.
+    pub fn takes_shorts(&self) -> bool {
+        self.source == youtube::NAME
+            && (self.kind == Kind::Channel || (self.kind == Kind::Root && self.section == "subs"))
+    }
+
+    pub fn hides_shorts(&self) -> bool {
+        self.takes_shorts() && self.options.get("shorts").is_some_and(|c| c == "hide")
+    }
 }
 
 #[derive(Clone)]

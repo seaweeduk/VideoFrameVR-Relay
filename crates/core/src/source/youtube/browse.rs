@@ -1,13 +1,17 @@
 //! The YouTube directory and cards shared by browsing and channel setup.
 
-use tokio::sync::oneshot;
+use std::collections::HashSet;
 
+use tokio::sync::oneshot;
+use tokio::try_join;
+
+use super::feed::is_short;
 use super::import::is_channel_id;
 use super::search::Search;
 #[cfg(target_os = "linux")]
 use super::search::{CHANNELS, ONLY_CHANNELS};
 use super::{NAME, YouTube, found, subscriptions};
-use crate::browse::{Card, Kind, Next, PAGE, Page, Request, Status};
+use crate::browse::{Card, Kind, MAX_CARDS, Next, PAGE, Page, Request, Status};
 use crate::lookup::ytdlp::{LiveStatus, Video};
 use crate::model::{Failure, ListId, ListStatus, Snapshot};
 use crate::text::{self, browse as words};
@@ -54,11 +58,11 @@ impl YouTube {
                 let _ = self.subscriptions.send(subscriptions::Message::Browse {
                     list,
                     offset,
+                    hide_shorts: request.hides_shorts(),
                     reply,
                 });
                 let mut page = answer.await.map_err(|_| text::invalid_subscriptions())?;
                 page.status = Status::List(status(snapshot, list));
-                page.empty = text::list_empty(list);
                 Ok(page)
             }
             Kind::Search => self.search(request, Search::new(request)?, partial).await,
@@ -67,19 +71,46 @@ impl YouTube {
                 // The uploads playlist includes recordings and Shorts as well
                 // as the videos on the channel's Videos tab.
                 let address = format!("https://www.youtube.com/playlist?list=UU{}", &id[2..]);
-                let (videos, more) = self.ytdlp.page(&address, offset, PAGE).await?;
+                let hide = request.hides_shorts();
+                let count = if hide { MAX_CARDS } else { PAGE };
+                let end = offset + count;
+                let ((videos, more), shorts) =
+                    try_join!(self.ytdlp.page(&address, offset, count), async {
+                        if hide {
+                            self.shorts(id, end).await
+                        } else {
+                            Ok(HashSet::new())
+                        }
+                    })?;
                 Ok(Page {
                     items: videos
                         .iter()
+                        .filter(|video| !shorts.contains(&video.id))
                         .filter_map(|video| video_card(video, Some(id)))
                         .collect(),
-                    next: more.then_some(Next::Offset(offset + PAGE)),
-                    empty: words::NO_VIDEOS.into(),
+                    next: more.then_some(Next::Offset(end)),
+                    empty: if shorts.is_empty() {
+                        words::NO_VIDEOS.into()
+                    } else {
+                        words::ONLY_SHORTS.into()
+                    },
                     ..Page::default()
                 })
             }
             Kind::Category | Kind::Collection => Err(text::item_gone()),
         }
+    }
+
+    /// The uploads playlist doesn't say which videos are Shorts. The channel's Shorts tab has
+    /// them newest first too, so its first `count` cover that many uploads.
+    async fn shorts(&self, channel: &str, count: usize) -> Result<HashSet<String>, Failure> {
+        let tab = format!("https://www.youtube.com/channel/{channel}/shorts");
+        let videos = self.ytdlp.tab(&tab, count).await?;
+        Ok(videos
+            .into_iter()
+            .filter(|video| video.url.as_deref().is_some_and(is_short))
+            .map(|video| video.id)
+            .collect())
     }
 }
 

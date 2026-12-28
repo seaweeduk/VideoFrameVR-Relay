@@ -15,6 +15,8 @@ pub(crate) struct FeedVideo {
     pub(crate) published: i64,
     /// Upcoming streams and premieres show 0.
     pub(crate) views: Option<u64>,
+    #[serde(default)]
+    pub(crate) short: bool,
 }
 
 pub(crate) struct Feed {
@@ -36,6 +38,9 @@ pub(crate) fn parse(text: &str) -> Result<Feed, String> {
             }
             if let (Some(entry), "statistics") = (entry.as_mut(), name) {
                 entry.views = xml::attr(attrs, "views").and_then(|v| v.parse().ok());
+            }
+            if let (Some(entry), "link") = (entry.as_mut(), name) {
+                entry.short |= xml::attr(attrs, "href").is_some_and(is_short);
             }
             path.push(name.to_owned());
         }
@@ -65,6 +70,10 @@ pub(crate) fn parse(text: &str) -> Result<Feed, String> {
     Ok(feed)
 }
 
+pub(super) fn is_short(link: &str) -> bool {
+    link.contains("youtube.com/shorts/")
+}
+
 #[derive(Default)]
 struct Draft {
     id: String,
@@ -72,6 +81,7 @@ struct Draft {
     author: String,
     published: Option<i64>,
     views: Option<u64>,
+    short: bool,
 }
 
 impl Draft {
@@ -87,6 +97,7 @@ impl Draft {
             author: self.author,
             published: self.published?,
             views: self.views,
+            short: self.short,
         })
     }
 }

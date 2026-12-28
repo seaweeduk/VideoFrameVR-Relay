@@ -237,6 +237,17 @@ An additional source can return `orders` and `languages` on root and collection 
 
 `state` is `ready`, `loading`, `needs`, `failed`, `partial` or `expired`. `items` is always an array of at most 100 entries. Show `message` and `empty` when supplied. A failed refresh can still include rows. Twitch supplies `languages` on category and Top streams pages as `{id,name}` pairs with the empty ID for all languages.
 
+A reply to anything but a search can carry `options`, the choices for that listing, shaped like a search scope's `options`. The first choice is the default:
+
+```json
+"options":[{"id":"shorts","name":"Shorts","choices":[{"id":"all","name":"All videos"},{"id":"hide","name":"No Shorts"}]}]
+```
+
+Draw a menu for each, up to 8 with up to 64 choices each. They come with every page, and with a failed one if Relay knows them. Remember what the user picks per Relay, source and option ID, and send it in the request's `options` map for all of the source's listings, from the first page on. Another choice starts the list again without a cursor. YouTube and Twitch ignore option IDs that a listing doesn't have, and take an unknown choice as the first one. A search fails with an unknown choice. An additional source refuses `options` until its pages offer some: forget the choice and ask again.
+
+- `shorts` on YouTube's Subscriptions and channels: `hide` leaves out Shorts. In a channel, only videos on its Shorts tab are left out, and pages have up to 100 uploads minus those.
+- `language` on Twitch's category and Top streams pages: the same choices as `languages`, for players that know `options`. Show one menu for the two. It wins over the request's `language`, which older players send.
+
 All VR alternates two YouTube rankings. The `format` hint (`360` or `180`) identifies the ranking that supplied the video. It does not verify the projection or resolution. If one ranking fails, `partial` returns the working cards and no `next`. Keep them on screen and retry the same request with its original cursor, empty for page one. Replace that page on success. `expired` means reopen the list.
 
 Twitch Channels can start with an `exact:true` channel. It carries `live` and, while live, the game ID in `category` and name in `note` when available. The live video and up to four completed videos grouped as `Recent broadcasts` precede other matches. Open the channel for all broadcasts. Recordings can include both age in `note` and a display count in `views` (for example `238K views`). YouTube video view counts appear in `note`.

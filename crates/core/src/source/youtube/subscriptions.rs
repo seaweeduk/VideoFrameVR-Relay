@@ -31,7 +31,7 @@ use crate::model::{
 use crate::relay::Publish;
 use crate::source::{About, Entry};
 use crate::store::{Place, Store};
-use crate::text;
+use crate::text::{self, browse as words};
 use crate::time;
 
 const FEEDS: &str = "youtube-feeds.json";
@@ -87,6 +87,7 @@ pub(super) enum Message {
     Browse {
         list: ListId,
         offset: usize,
+        hide_shorts: bool,
         reply: oneshot::Sender<Page>,
     },
     FirstRefresh,
@@ -296,13 +297,25 @@ impl State {
             Message::Browse {
                 list,
                 offset,
+                hide_shorts,
                 reply,
             } => {
-                let indices = self.order.get(&list).map(Vec::as_slice).unwrap_or_default();
-                let _ = reply.send(Page::slice(indices, offset, |&index| {
+                let all = self.order.get(&list).map(Vec::as_slice).unwrap_or_default();
+                let kept: Vec<_> = all
+                    .iter()
+                    .filter(|&&index| !(hide_shorts && self.is_short(index)))
+                    .copied()
+                    .collect();
+                let mut page = Page::slice(&kept, offset, |&index| {
                     let (entry, id) = self.row(index)?;
                     Some(Card::video(entry, format!("{NAME}.{id}")))
-                }));
+                });
+                page.empty = if kept.len() < all.len() {
+                    words::ONLY_SHORTS.into()
+                } else {
+                    text::list_empty(list)
+                };
+                let _ = reply.send(page);
             }
             #[cfg(target_os = "linux")]
             Message::Confirmed(choice, job) => match choice {
@@ -797,6 +810,13 @@ impl State {
             entry(video, self.known.get(&video.id), channel)?,
             &channel.id,
         ))
+    }
+
+    fn is_short(&self, (channel, video): (usize, usize)) -> bool {
+        self.channels
+            .get(channel)
+            .and_then(|channel| self.feeds.get(&channel.id)?.videos.get(video))
+            .is_some_and(|video| video.short)
     }
 
     fn lists(&mut self) -> Vec<(ListId, ListStatus, Vec<Entry>)> {

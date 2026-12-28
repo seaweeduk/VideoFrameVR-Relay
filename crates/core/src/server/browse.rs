@@ -100,6 +100,13 @@ fn prepare(q: &mut Request) -> bool {
         ),
         _ => sites::prepare(q),
     };
+    // Players that know `options` choose a language there.
+    if q.takes_language()
+        && let Some(chosen) = q.options.remove("language")
+    {
+        let known = words::LANGUAGES.iter().any(|(code, _)| *code == chosen);
+        q.language = if known { chosen } else { String::new() };
+    }
     section
         && q.cursor.len() <= 128
         && q.recent.len() <= 28
@@ -158,6 +165,7 @@ pub(super) async fn page(
     let kind = query.kind;
     let legacy_search = kind == Kind::Search && query.scope.is_empty();
     let languages = query.takes_language();
+    let shorts = query.takes_shorts();
     let archive = kind == Kind::Channel && query.source == twitch::NAME;
     let browser = shared
         .asks
@@ -205,12 +213,16 @@ pub(super) async fn page(
         }
     };
     if languages {
-        value["languages"] = Value::Array(
-            words::LANGUAGES
-                .iter()
-                .map(|(id, name)| named(id, name))
-                .collect(),
-        );
+        let list: Vec<_> = words::LANGUAGES
+            .iter()
+            .map(|(id, name)| named(id, name))
+            .collect();
+        value["options"] = json!([{"id":"language","name":words::LANGUAGE,"choices":list}]);
+        value["languages"] = list.into();
+    } else if shorts {
+        value["options"] = json!([{"id":"shorts","name":words::SHORTS,"choices":[
+            named("all",words::ALL_VIDEOS),named("hide",words::NO_SHORTS)
+        ]}]);
     } else if archive {
         value["orders"] = Value::Array(choices(twitch::ORDERS));
     }
