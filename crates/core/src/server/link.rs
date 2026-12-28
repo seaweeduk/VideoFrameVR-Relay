@@ -346,6 +346,7 @@ impl HelloMessage {
                 hdr: self.decode.hdr,
                 max_height: self.decode.max_height,
                 max_fps: self.decode.max_fps,
+                preferred_height: None,
             },
         })
     }

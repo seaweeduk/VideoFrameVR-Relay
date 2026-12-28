@@ -79,7 +79,7 @@ pub(super) async fn details(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response {
-    let Some((device, token)) = shared.device(&headers) else {
+    let Some((mut device, token)) = shared.device(&headers) else {
         return unauthorized();
     };
     let Some(origin) = shared.origin(&headers) else {
@@ -104,6 +104,12 @@ pub(super) async fn details(
     } else {
         Lookup::Normal
     };
+    if id.split().0 == crate::source::twitch::NAME {
+        device.decode.preferred_height = headers
+            .get("x-videoframevr-preferred-height")
+            .and_then(|v| v.to_str().ok()?.parse().ok())
+            .filter(|&h| h > 0 && device.decode.max_height.is_none_or(|max| h < max));
+    }
     let answer_by = Instant::now() + Duration::from_secs(27);
     // The lookup goes on after that, so asking again is quick.
     let result = shared

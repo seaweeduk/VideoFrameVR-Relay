@@ -342,7 +342,7 @@ async fn read_log(
     });
 }
 
-/// Starts Streamlink for a live stream at the best quality the device plays, and waits
+/// Starts Streamlink for a live stream at the requested quality, and waits
 /// until the stream is coming: its first bytes, or Streamlink saying it waits for an ad
 /// break to end. An offline channel fails here, before any bytes.
 pub(crate) async fn start(
@@ -481,12 +481,16 @@ fn feed_args(site: Site, url: &str, decode: &Decode) -> Result<Vec<String>, Fail
         }
         Site::Web => args.extend(["--stream-types", "hls,http"].map(String::from)),
     }
-    if let Some(height) = decode.max_height {
+    if let Some(height) = decode.preferred_height.or(decode.max_height) {
         // Streamlink weighs a quality by its lines plus its frame rate: "720p60" is 780.
         args.push("--stream-sorting-excludes".into());
         args.push(format!(">{height}p{}", decode.max_fps.unwrap_or(60)));
     }
-    args.extend(["--".into(), url.to_owned(), "best".into()]);
+    let quality = match decode.preferred_height {
+        Some(_) => "best,worst-unfiltered",
+        None => "best",
+    };
+    args.extend(["--".into(), url.to_owned(), quality.into()]);
     Ok(args)
 }
 

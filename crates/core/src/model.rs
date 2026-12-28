@@ -499,7 +499,7 @@ pub enum Control {
     Stop,
 }
 
-/// What a device decodes, from its `hello`.
+/// What a device decodes, with an optional preference for this open.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Decode {
     pub codecs: Vec<Codec>,
@@ -515,6 +515,8 @@ pub struct Decode {
     /// Lines of the picture's shorter side, when the device states a limit.
     pub max_height: Option<u32>,
     pub max_fps: Option<u32>,
+    #[serde(skip)]
+    pub preferred_height: Option<u32>,
 }
 
 impl Decode {

@@ -90,11 +90,24 @@ impl Live {
     ) -> Result<Playable, Failure> {
         let feed = self.start(entry, decode).await?;
         let qualities = qualities(feed.sizes(), decode, self.site);
+        let mut decode = decode.clone();
+        if let Some(limit) = decode.preferred_height.take() {
+            if !feed.sizes().is_empty() && qualities[0].height.is_none() {
+                return Err(text::nothing_plays());
+            }
+            // Each step down from Best puts the next height in the media URL.
+            for pair in qualities.windows(2) {
+                if pair[0].height <= Some(limit) {
+                    break;
+                }
+                decode.max_height = pair[1].height;
+            }
+        }
         let number = self.parks.fetch_add(1, Ordering::Relaxed);
         lock(&self.parked).push(Parked {
             number,
             id: entry.id.clone(),
-            decode: decode.clone(),
+            decode,
             feed,
         });
         let parked = self.parked.clone();
@@ -131,7 +144,7 @@ impl Live {
     }
 }
 
-/// The feed as started, and a feed held to each size below that.
+/// Best uses the device limit. Each smaller size has its own limit.
 fn qualities(sizes: &[Size], decode: &Decode, site: Site) -> Vec<Quality> {
     let fits = |size: &&Size| {
         decode.max_height.is_none_or(|limit| size.height <= limit)

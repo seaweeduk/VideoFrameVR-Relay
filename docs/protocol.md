@@ -264,6 +264,8 @@ If a recorded YouTube video's media address stops working, ask again with `?fres
 
 An app that can take a `videoframevr.preview` which is readable only later sends `X-VideoFrameVR-Late-Preview: 1` on every details request, also with `?fresh=1`. Relay then answers as soon as the video can play, with `videoframevr.previewIn`. Without the header Relay answers once the preview can be read too, but within the same 27 seconds.
 
+On opening a video the player may send `X-VideoFrameVR-Preferred-Height: LINES` for a manual quality choice. Omit it for Best. Relay can start Twitch at the tallest compatible size within that preference, or the smallest if none fits. It still offers every size the device can play.
+
 SponsorBlock is off by default. When the viewer enables it, the player may send exactly one `X-VideoFrameVR-SponsorBlock: 1` header on the authenticated details GET for any source, including an accepted `open`. Treat item IDs as opaque. Omit the header on previews, health checks and address renewals. Consent applies to that request alone. Relay acts only on YouTube recordings, skips known live streams and accepts only a plain details URL or `?sent=1`.
 
 Relay sends [SponsorBlock](https://sponsor.ajay.app/) the first five lowercase hex digits of the SHA-256 hash of the YouTube video ID. It sends no credentials to SponsorBlock and matches the full ID locally. The request runs alongside playback lookup, with a 10-second connection timeout and a 30-second total timeout. Once media is ready, Relay waits at most one more second for the result. Relay omits `videoframevr.sponsorblock` if the lookup fails, no marks match or playback turns out to be live.
