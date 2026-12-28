@@ -8,6 +8,7 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
+use tokio::time::{Instant, sleep_until};
 
 use super::Shared;
 use crate::model::{
@@ -15,7 +16,7 @@ use crate::model::{
     SponsorBlock, Stereo,
 };
 use crate::relay::Lookup;
-use crate::{DISPLAY_NAME, text};
+use crate::{DISPLAY_NAME, text, time};
 
 pub(super) async fn lists(
     State(shared): State<Arc<Shared>>,
@@ -102,6 +103,7 @@ pub(super) async fn details(
     } else {
         Lookup::Normal
     };
+    let answer_by = Instant::now() + Duration::from_secs(27);
     // The lookup goes on after that, so asking again is quick.
     let result = shared
         .in_time(
@@ -109,6 +111,16 @@ pub(super) async fn details(
             shared.asks.playable(&id, &device.decode, lookup),
         )
         .await;
+    // An app that doesn't say it can wait for the preview reads it once, right away.
+    if let Ok(playable) = &result
+        && let Some(left) = preview_in(playable)
+        && !headers
+            .get("x-videoframevr-late-preview")
+            .is_some_and(|value| value == "1")
+    {
+        let ready = Instant::now() + Duration::from_secs(left);
+        sleep_until(ready.min(answer_by)).await;
+    }
     // A lookup can outlive the pairing, including when refreshing an address.
     if shared.device(&headers).is_none() {
         return unauthorized();
@@ -245,6 +257,8 @@ struct DetailsExtra<'a> {
     audio_fallback: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     preview: Option<&'a str>,
+    #[serde(rename = "previewIn", skip_serializing_if = "Option::is_none")]
+    preview_in: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     chat: Option<u8>,
     live: bool,
@@ -257,6 +271,14 @@ struct DetailsExtra<'a> {
     segments: &'a [Segment],
     #[serde(skip_serializing_if = "Option::is_none")]
     sponsorblock: Option<&'a SponsorBlock>,
+}
+
+/// Seconds until the preview can be read, if it can't be yet.
+fn preview_in(playable: &Playable) -> Option<u64> {
+    let at = playable.preview.as_ref()?.available_at?;
+    u64::try_from(at.ceil() as i64 - time::now())
+        .ok()
+        .filter(|&left| left > 0)
 }
 
 fn write_details<'a>(playable: &'a Playable, origin: &str, launch: Option<&str>) -> Details<'a> {
@@ -352,7 +374,8 @@ fn write_details<'a>(playable: &'a Playable, origin: &str, launch: Option<&str>)
         encodings,
         videoframevr: DetailsExtra {
             audio_fallback: playable.audio_fallback,
-            preview: playable.preview.as_deref(),
+            preview: playable.preview.as_ref().map(|p| p.url.as_str()),
+            preview_in: preview_in(playable),
             chat: playable.chat.then_some(1),
             live: playable.live,
             by: &playable.by,

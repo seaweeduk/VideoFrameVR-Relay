@@ -14,7 +14,7 @@ use super::{Priority, Rescue, Tool, Tools};
 use crate::hls;
 use crate::log;
 use crate::model::{
-    Channel, Codec, Decode, Failure, Media, Projection, Quality, Reason, Served, Shape,
+    Channel, Codec, Decode, Failure, Media, Preview, Projection, Quality, Reason, Served, Shape,
 };
 use crate::spherical;
 use crate::text;
@@ -130,7 +130,7 @@ pub(crate) enum LiveStatus {
 impl Video {
     /// A flat file for keyframes, even when the same size plays through HLS.
     /// A VR video's flat render already shows one view, without a stereo crop.
-    pub(crate) fn preview(&self) -> Option<String> {
+    pub(crate) fn preview(&self) -> Option<Preview> {
         // The widest preview spans 58 cm at 1.46 m, about 23° at 32 pixels/degree.
         const PREVIEW_WIDTH: u32 = 730;
         self.formats
@@ -148,7 +148,12 @@ impl Video {
                     f.tbr.unwrap_or(f64::MAX) as u64,
                 )
             })
-            .and_then(|(_, f)| f.url.clone())
+            .and_then(|(_, f)| {
+                Some(Preview {
+                    url: f.url.clone()?,
+                    available_at: f.available_at,
+                })
+            })
     }
 
     pub(crate) fn live(&self) -> Option<LiveStatus> {
@@ -403,19 +408,28 @@ impl YtDlp {
         video: &Video,
         decode: &Decode,
     ) -> Result<(Vec<Quality>, bool), Failure> {
-        wait_for_playback(video).await?;
-        let mut direct = files(video, decode);
-        let (mut choices, refused, shape) = tokio::join!(
-            self.playlists(video, decode),
-            self.sound_refused(video, &direct),
-            self.spherical_shape(&direct)
+        let mut choices = self.playlists(video, decode).await;
+        choices.extend(files(video, decode));
+        sort(&mut choices);
+        // Where YouTube shows an ad first, it refuses its files until the ad could be over.
+        // Its playlists play at once. When one is the best choice, go without the files that
+        // aren't ready. A VR video's playlists don't count: they lack the VR picture.
+        if choices.first().is_some_and(|c| c.playlist) && !choices.iter().any(|c| c.spherical) {
+            let now = unix_now() as f64;
+            choices.retain(|c| c.available_at.is_none_or(|at| at <= now));
+        } else {
+            wait_for_playback(&choices).await?;
+        }
+        let (refused, shape) = tokio::join!(
+            self.sound_refused(video, &choices),
+            self.spherical_shape(&choices)
         );
         if refused {
             log::info(format_args!(
                 "YouTube refused separate audio; skipping paired files"
             ));
-            direct.retain(|c| !matches!(c.media, Media::Address { sound: Some(_), .. }));
-            if choices.is_empty() && direct.is_empty() {
+            choices.retain(|c| c.sound().is_none());
+            if choices.is_empty() {
                 return Err(text::site_refused());
             }
         }
@@ -423,25 +437,20 @@ impl YtDlp {
         // video's playlists; a 360° video's are left to the headset: YouTube makes some
         // flat and some a stretched sphere.
         if video.formats.iter().any(|f| spherical(video, f)) {
-            if shape.is_none() && direct.iter().any(|c| c.spherical) {
+            if shape.is_none() && choices.iter().any(|c| c.spherical) {
                 log::info(format_args!(
                     "couldn't read the VR file's header: its sizes go unlabelled"
                 ));
             }
-            for c in &mut direct {
+            let dome = shape.is_some_and(|s| s.projection == Projection::Dome);
+            for c in &mut choices {
                 c.shape = if c.spherical {
                     shape
                 } else {
-                    Some(Shape::FLAT)
+                    (!c.playlist || dome).then_some(Shape::FLAT)
                 };
             }
-            if shape.is_some_and(|s| s.projection == Projection::Dome) {
-                for c in &mut choices {
-                    c.shape = Some(Shape::FLAT);
-                }
-            }
         }
-        choices.extend(direct);
         if !choices.is_empty() {
             return Ok((qualities(choices), refused));
         }
@@ -455,16 +464,16 @@ impl YtDlp {
     }
 
     /// Every paired picture uses the same sound file. YouTube can list it yet
-    /// refuse the first read. Check once alongside the master, before a pair
-    /// can displace a working playlist at the same height.
-    async fn sound_refused(&self, video: &Video, files: &[Candidate]) -> bool {
+    /// refuse the first read. Check once, before a pair can displace a working
+    /// playlist at the same height. `choices` are sorted.
+    async fn sound_refused(&self, video: &Video, choices: &[Candidate]) -> bool {
         if video.extractor_key.as_deref() != Some("Youtube") {
             return false;
         }
-        let Some(url) = files.iter().find_map(|c| match &c.media {
-            Media::Address { sound, .. } => sound.as_deref(),
-            _ => None,
-        }) else {
+        let Some(url) = choices
+            .chunk_by(|a, b| a.step.height == b.step.height)
+            .find_map(|size| size[0].sound())
+        else {
             return false;
         };
         // Timeouts and network errors say nothing about whether the headset can play it.
@@ -715,6 +724,8 @@ struct Candidate {
     step: hls::Step,
     media: Media,
     playlist: bool,
+    /// When YouTube starts to serve it and its sound, in Unix seconds.
+    available_at: Option<f64>,
     /// A file YouTube marks as VR: a picture of the whole view, not a flat one.
     spherical: bool,
     shape: Option<Shape>,
@@ -726,8 +737,16 @@ impl Candidate {
             step,
             media,
             playlist: true,
+            available_at: None,
             spherical: false,
             shape: None,
+        }
+    }
+
+    fn sound(&self) -> Option<&str> {
+        match &self.media {
+            Media::Address { sound, .. } => sound.as_deref(),
+            Media::Served(_) => None,
         }
     }
 }
@@ -744,15 +763,10 @@ fn spherical(video: &Video, format: &Format) -> bool {
 
 /// A first read before the preroll ends can get a 403 even on a good URL.
 /// All sizes go to the player together, including the ones used only on a switch.
-async fn wait_for_playback(video: &Video) -> Result<(), Failure> {
-    if video.extractor_key.as_deref() != Some("Youtube") || video.live() == Some(LiveStatus::IsLive)
-    {
-        return Ok(());
-    }
-    let Some(at) = video
-        .formats
+async fn wait_for_playback(choices: &[Candidate]) -> Result<(), Failure> {
+    let Some(at) = choices
         .iter()
-        .filter_map(|f| f.available_at)
+        .filter_map(|c| c.available_at)
         .reduce(f64::max)
     else {
         return Ok(());
@@ -771,7 +785,8 @@ async fn wait_for_playback(video: &Video) -> Result<(), Failure> {
     Ok(())
 }
 
-fn qualities(mut choices: Vec<Candidate>) -> Vec<Quality> {
+/// Tallest first, and at each size the one to offer first.
+fn sort(choices: &mut [Candidate]) {
     let preference = hls::Preferences::new(choices.iter().map(|c| &c.step));
     // A VR picture beats a flat one of the same size. When the picture is
     // equivalent, keep the playlist for its dubs and captions. Among files
@@ -787,6 +802,10 @@ fn qualities(mut choices: Vec<Candidate>) -> Vec<Quality> {
             s.bits,
         ))
     });
+}
+
+/// The first of each size among sorted choices.
+fn qualities(mut choices: Vec<Candidate>) -> Vec<Quality> {
     choices.dedup_by_key(|c| c.step.height);
     if choices.len() > 1 {
         choices.retain(|c| c.step.height > 0);
@@ -844,6 +863,10 @@ fn files(video: &Video, decode: &Decode) -> Vec<Candidate> {
                         .min(),
                 },
                 playlist: false,
+                available_at: [f.available_at, sound.and_then(|s| s.available_at)]
+                    .into_iter()
+                    .flatten()
+                    .reduce(f64::max),
                 spherical: spherical(video, f),
                 shape: None,
             })

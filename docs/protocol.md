@@ -244,9 +244,11 @@ Repeat the same request with `cursor` set to the opaque `next` string. Stop when
 
 ## Details: `GET /deovr/video/{item}`
 
-The app asks when the user presses a card or Relay sends an `open`. A cold YouTube lookup can take about eight seconds, including the wait for playback to become available. Relay answers within 27 seconds, with an error if the video isn't ready by then. Wait at least 30.
+The app asks when the user presses a card or Relay sends an `open`. A cold YouTube lookup takes a few seconds. It takes longer when the best picture is a file that YouTube holds back at first. Relay answers within 27 seconds, with an error if the video isn't ready by then. Wait at least 30.
 
 If a recorded YouTube video's media address stops working, ask again with `?fresh=1` to bypass the lookup cache. Retry at the same size and position, at most once a minute. Relay ignores `fresh=1` for live streams and other sources.
+
+An app that can take a `videoframevr.preview` which is readable only later sends `X-VideoFrameVR-Late-Preview: 1` on every details request, also with `?fresh=1`. Relay then answers as soon as the video can play, with `videoframevr.previewIn`. Without the header Relay answers once the preview can be read too, but within the same 27 seconds.
 
 SponsorBlock is off by default. When the viewer enables it, the player may send exactly one `X-VideoFrameVR-SponsorBlock: 1` header on the authenticated details GET for any source, including an accepted `open`. Treat item IDs as opaque. Omit the header on previews, health checks and address renewals. Consent applies to that request alone. Relay acts only on YouTube recordings, skips known live streams and ignores the header on requests with a query string, including `?fresh=1`.
 
@@ -295,6 +297,7 @@ The answer:
 - `videoframevr.audioFallback`: true when YouTube refused separate sound and only sources with sound included remain. Tell the viewer that some qualities may be unavailable.
 - `videoframevr.chat`: `1` when Relay can supply the chat that goes with this video. Absent otherwise. See [Chat](#chat-optional).
 - `videoframevr.preview`: optional signed URL of a flat file for a recorded YouTube video. Relay chooses the smallest flat picture at least 730 pixels wide, or the largest available below that. Use it only for previews and picture checks, one range of at most 32 KiB at a time, when playback has buffered ahead. Replace it with the other addresses on renewal. Never use it as a playback quality.
+- `videoframevr.previewIn`: optional whole seconds after the reply before `preview` can be read. Until then YouTube refuses it with 403. Absent when it can be read now. Relay sends it only to an app that asks with `X-VideoFrameVR-Late-Preview`.
 - Not in version 1: HTTP headers for the player. Media that needs special headers is served by Relay itself under `/media/`.
 - **When the video cannot be found or played**, the HTTP status is 200 and the body is:
 

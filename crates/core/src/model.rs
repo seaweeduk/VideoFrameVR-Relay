@@ -591,9 +591,16 @@ pub struct Playable {
     pub chat: bool,
     /// A flat file for seek previews and picture checks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub preview: Option<String>,
+    pub preview: Option<Preview>,
     /// Every quality the device can play it in, best first. Never empty.
     pub qualities: Vec<Quality>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Preview {
+    pub url: String,
+    /// When the site starts to serve it, in Unix seconds.
+    pub available_at: Option<f64>,
 }
 
 /// One quality an item plays in on a device: where it comes from, and its picture.
