@@ -38,7 +38,7 @@ without needing changes to VideoFrameVR itself.
 ## Get started
 
 Relay needs [VideoFrameVR 1.0 or later](https://github.com/seaweeduk/VideoFrameVR/releases/latest).
-Live chat needs a version newer than 1.0.1.
+Live chat and **No Shorts** need a version newer than 1.0.1.
 
 In VideoFrameVR, open **Settings → Relay** and turn on **Use Relay**.
 Relay downloads both tools on first use and keeps them up to date.
@@ -75,6 +75,17 @@ Each paired headset can browse the PC's Relay lists.
 Leave Relay running. Drop a link or video file onto its window, or browse
 **Relay** in the headset. Add channels and sign in to Twitch in **Sources**
 on the PC. VideoFrameVR reconnects next time.
+
+## Chat and filters
+
+During a live Twitch stream, choose **Show chat** on the playback bar, then look
+down to your right. To move the chat, point at it, hold grip and move your hand.
+
+To find 360° and VR180 videos, search YouTube, open **Any format** and choose
+**All VR**, **VR180** or **360°**. This works on Steam Frame without a PC.
+
+Choose **No Shorts** in your YouTube subscriptions or on a channel's page. You can
+search YouTube by length, and filter Twitch's **Top streams** by language.
 
 ## Get help
 
@@ -150,8 +161,11 @@ Use **Now playing** on the PC to pause, seek, stop or **Go to live**.
 <details>
 <summary>Update, restore or remove Relay</summary>
 
-**Steam Frame:** In **Settings → Relay**, choose **Manage** beside **This Frame**,
-then **Check for updates → Update**. The new version starts next time.
+**Steam Frame:** VideoFrameVR shows **Update available**. Choose it, then
+**Update now**. The new version starts next time. To update without being asked,
+turn on **Update Relay automatically** in **Settings → Relay**.
+With VideoFrameVR 1.0.1 or older, open **Settings → Relay**, choose **Manage**
+beside **This Frame**, then **Check for updates → Update**.
 **Remove from this Frame** removes Relay, its tools and local sign-ins.
 You keep your subscriptions and paired PCs.
 
