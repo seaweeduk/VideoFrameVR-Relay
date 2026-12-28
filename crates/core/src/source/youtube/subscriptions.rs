@@ -40,6 +40,9 @@ const VIDEOS: &str = "youtube-videos.json";
 /// A feed is fetched again no sooner than this, or the server's `max-age` if longer.
 const FRESH_AT_LEAST: i64 = 15 * 60;
 const RETRY_FAILED: i64 = 5 * 60;
+/// With no connection, as when a computer has just woken up, all are tried again after this,
+/// doubling up to `RETRY_FAILED`.
+const RETRY_OFFLINE: i64 = 15;
 /// A channel YouTube says it does not have is asked about again this long after: its feed can
 /// be missing for a while and come back.
 const RETRY_GONE: i64 = 60 * 60;
@@ -122,8 +125,10 @@ pub(super) enum Fetch {
     },
     /// YouTube answered that it has no such channel: closed, removed, or never there.
     Gone,
-    /// No answer worth the name: no connection, or YouTube in trouble.
+    /// No answer worth the name: YouTube in trouble.
     Failed(String),
+    /// No connection.
+    Unreached(String),
 }
 
 /// One channel's feed as last fetched.
@@ -166,6 +171,8 @@ struct State {
     // Positions in channels and their feeds, rebuilt together with the previews.
     order: HashMap<ListId, Vec<(usize, usize)>>,
     refresh: Refresh,
+    /// How many refreshes in a row had no connection.
+    offline: u8,
     refresh_jobs: Vec<u64>,
     checking: HashSet<String>,
     retry: HashMap<String, Retry>,
@@ -217,6 +224,7 @@ pub(super) fn start(
         } else {
             Refresh::Idle
         },
+        offline: 0,
         refresh_jobs: Vec::new(),
         checking: HashSet::new(),
         retry: HashMap::new(),
@@ -518,8 +526,25 @@ impl State {
         // connection is down.
         let unanswered = results
             .iter()
-            .all(|(_, fetch)| matches!(fetch, Fetch::Failed(_)));
-        let failed = self.merge_feeds(results);
+            .all(|(_, fetch)| matches!(fetch, Fetch::Failed(_) | Fetch::Unreached(_)));
+        let offline = total > 0
+            && results
+                .iter()
+                .all(|(_, fetch)| matches!(fetch, Fetch::Unreached(_)));
+        let retry = if offline {
+            self.offline = self.offline.saturating_add(1);
+            let retry = gap(RETRY_OFFLINE, self.offline).min(RETRY_FAILED);
+            let inbox = self.inbox.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(retry as u64)).await;
+                let _ = inbox.send(Message::Tick);
+            });
+            retry
+        } else {
+            self.offline = 0;
+            RETRY_FAILED
+        };
+        let failed = self.merge_feeds(results, retry);
         self.refresh = if unanswered && total > 0 {
             Refresh::Failed(text::refresh_failed())
         } else {
@@ -549,8 +574,9 @@ impl State {
         self.start_refresh(again);
     }
 
-    /// Takes in fetched feeds; returns how many were not updated.
-    fn merge_feeds(&mut self, results: Vec<(String, Fetch)>) -> usize {
+    /// Takes in fetched feeds; returns how many were not updated. Those that failed are due
+    /// again after `retry` seconds.
+    fn merge_feeds(&mut self, results: Vec<(String, Fetch)>, retry: i64) -> usize {
         let now = time::now();
         let mut failed = 0;
         for (id, fetch) in results {
@@ -579,9 +605,9 @@ impl State {
                     feed.fresh_until = now + RETRY_GONE;
                     failed += 1;
                 }
-                Fetch::Failed(why) => {
+                Fetch::Failed(why) | Fetch::Unreached(why) => {
                     log::warn(format_args!("feed of {id}: {why}"));
-                    feed.fresh_until = now + RETRY_FAILED;
+                    feed.fresh_until = now + retry;
                     failed += 1;
                 }
             }
@@ -725,7 +751,7 @@ impl State {
         }
         if changed {
             if !added.feeds.is_empty() {
-                self.merge_feeds(added.feeds);
+                self.merge_feeds(added.feeds, RETRY_FAILED);
             }
             self.publish_all();
             self.start_refresh(false);
@@ -953,7 +979,7 @@ async fn fetch_feed(
     }
     let response = match request.send().await {
         Ok(response) => response,
-        Err(e) => return Fetch::Failed(e.to_string()),
+        Err(e) => return Fetch::Unreached(e.to_string()),
     };
     let header = |name| {
         response
@@ -988,7 +1014,7 @@ async fn fetch_feed(
     );
     let text = match response.text().await {
         Ok(text) => text,
-        Err(e) => return Fetch::Failed(e.to_string()),
+        Err(e) => return Fetch::Unreached(e.to_string()),
     };
     match feed::parse(&text) {
         Ok(feed) => Fetch::Fresh {
@@ -1125,7 +1151,7 @@ async fn add_one(ytdlp: &YtDlp, http: &reqwest::Client, link: &str) -> Result<Ad
                     title: Some(title), ..
                 } => title.clone(),
                 Fetch::Gone => return Err(text::channel_not_found()),
-                Fetch::Failed(_) => return Err(text::network()),
+                Fetch::Failed(_) | Fetch::Unreached(_) => return Err(text::network()),
                 _ => id.clone(),
             };
             let mut added = Added::one(Channel {
