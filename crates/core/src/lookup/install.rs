@@ -388,6 +388,26 @@ impl Layout {
         String::from_utf8(ran.stdout).map_err(|e| StageError::Broken(e.to_string()))
     }
 
+    /// Drops the downloads kept of `old`'s packages that aren't in `requirements`, or every
+    /// version ever used would stay. `old` has files of its own. uv waits while another
+    /// install uses them. What it can't drop goes the next time the package changes.
+    pub(super) async fn drop_replaced(&self, old: &Env, requirements: &str) {
+        let installed = std::fs::read_to_string(old.requirements()).unwrap_or_default();
+        let replaced: Vec<&str> = installed
+            .lines()
+            .filter(|line| line.contains("==") && !requirements.lines().any(|new| new == *line))
+            .filter_map(|line| line.split(['[', '=']).next())
+            .collect();
+        // Without a name uv drops everything.
+        if replaced.is_empty() {
+            return;
+        }
+        let args = [&["cache", "clean", "--quiet"], &replaced[..]].concat();
+        if let Err(e) = self.run_uv(&args, Duration::from_secs(120)).await {
+            log::warn(format_args!("{e}"));
+        }
+    }
+
     /// Step 3: a new environment with exactly `requirements`, every download checked against
     /// its hash. It is not in use until [`Layout::activate`].
     pub(super) async fn build(&self, tool: Tool, requirements: &str) -> Result<Env, StageError> {

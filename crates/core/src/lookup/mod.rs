@@ -483,7 +483,8 @@ impl Tools {
         let result = if self.playing(tool) {
             Ok(Checked::Playing)
         } else {
-            self.update(tool, current.as_ref()).await
+            self.update(tool, current.as_ref(), upkeep.retries > 0)
+                .await
         };
         let retry = match &result {
             Err(e) if current.is_none() => {
@@ -547,7 +548,12 @@ impl Tools {
         Ok(())
     }
 
-    async fn update(&self, tool: Tool, current: Option<&Env>) -> Result<Checked, StageError> {
+    async fn update(
+        &self,
+        tool: Tool,
+        current: Option<&Env>,
+        again: bool,
+    ) -> Result<Checked, StageError> {
         let layout = &self.0.layout;
         let name = tool.name();
         if current.is_none() {
@@ -556,6 +562,10 @@ impl Tools {
         let requirements = layout.resolve(tool).await?;
         if current.is_some_and(|env| env.same_packages(&requirements)) {
             return Ok(Checked::Current);
+        }
+        // The last try may have left the new downloads there.
+        if let Some(current) = current.filter(|_| !again) {
+            layout.drop_replaced(current, &requirements).await;
         }
         let env = layout.build(tool, &requirements).await?;
         let old = current.map_or("none", |env| env.version.as_str());
