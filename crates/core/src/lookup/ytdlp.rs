@@ -561,7 +561,12 @@ impl YtDlp {
         priority: Priority,
         limit: Duration,
     ) -> Result<Option<Vec<u8>>, Failure> {
-        let (failed, ran) = self.tools.ytdlp(args, priority, limit).await?;
+        let (mut failed, mut ran) = self.tools.ytdlp(args, priority, limit).await?;
+        // YouTube does this to some requests of any version. The next one usually works.
+        if !ran.success && ran.stderr.contains(TAKEN_FOR_A_BOT) {
+            log::info(format_args!("YouTube took yt-dlp for a bot; asking again"));
+            (failed, ran) = self.tools.ytdlp(args, priority, limit).await?;
+        }
         if ran.success {
             return Ok(Some(ran.stdout));
         }
@@ -890,8 +895,11 @@ fn throttled(line: &str) -> bool {
     let line = line.to_ascii_lowercase();
     line.contains("http error 429")
         || line.contains("too many requests")
-        || line.contains("not a bot")
+        || line.contains(TAKEN_FOR_A_BOT)
 }
+
+/// In yt-dlp's error when YouTube refuses a request as a bot's.
+const TAKEN_FOR_A_BOT: &str = "not a bot";
 
 /// What a failed run's error means for the user, and whether a newer yt-dlp might fix it.
 pub(crate) fn classify(stderr: &str) -> (Failure, bool) {
@@ -941,12 +949,10 @@ pub(crate) fn classify(stderr: &str) -> (Failure, bool) {
         "has drm",
     ]) {
         (text::protected_video(), false)
-    } else if has(&["logged-in", "login required", "--cookies", "sign in to"])
-        && !has(&["not a bot"])
-    {
+    } else if has(&[TAKEN_FOR_A_BOT]) {
+        (text::blocked_bot(), false)
+    } else if has(&["logged-in", "login required", "--cookies", "sign in to"]) {
         (text::blocked_sign_in(), false)
-    } else if has(&["not a bot"]) {
-        (text::blocked_bot(), true)
     } else if has(&[
         "live event will begin",
         "premieres in",
