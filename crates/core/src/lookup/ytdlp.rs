@@ -608,10 +608,14 @@ impl YtDlp {
             return Ok(None);
         }
         let (failure, fixable) = classify(&ran.stderr);
-        self.tools
-            .0
-            .log
-            .record(format!("yt-dlp: {:?}", failure.reason));
+        // What YouTube said of a video, for a bug report. Other errors can repeat what the user
+        // searched for or a private link.
+        let said = error_line(&ran.stderr).strip_prefix("ERROR: [youtube] ");
+        self.tools.0.log.record(format!(
+            "yt-dlp: {:?} {:.300}",
+            failure.reason,
+            said.unwrap_or_default()
+        ));
         log::warn(format_args!("yt-dlp: {failure}"));
         if !fixable {
             return Err(failure);
@@ -638,6 +642,14 @@ impl YtDlp {
             Rescue::Nothing => Err(failure),
         }
     }
+}
+
+fn error_line(stderr: &str) -> &str {
+    stderr
+        .lines()
+        .rev()
+        .find(|line| line.starts_with("ERROR:"))
+        .unwrap_or(stderr)
 }
 
 fn unsupported_url(stderr: &str, url: &str) -> bool {
@@ -939,21 +951,18 @@ const TAKEN_FOR_A_BOT: &str = "not a bot";
 
 /// What a failed run's error means for the user, and whether a newer yt-dlp might fix it.
 pub(crate) fn classify(stderr: &str) -> (Failure, bool) {
-    let error = stderr
-        .lines()
-        .rev()
-        .find(|line| line.starts_with("ERROR:"))
-        .unwrap_or(stderr)
-        .to_ascii_lowercase();
+    let error = error_line(stderr).to_ascii_lowercase();
     let has = |signs: &[&str]| signs.iter().any(|sign| error.contains(sign));
     if has(&["private video"]) {
         (text::gone_private(), false)
     } else if has(&[
         "video unavailable",
+        "video is unavailable",
         "has been removed",
         "no longer available",
         "account associated with this video has been terminated",
         "does not exist",
+        "recording is not available",
         "http error 404",
     ]) {
         (text::gone(), false)
@@ -964,7 +973,7 @@ pub(crate) fn classify(stderr: &str) -> (Failure, bool) {
     ]) {
         (text::blocked_age(), false)
     } else if has(&[
-        "not available in your country",
+        "available in your country",
         "blocked it in your country",
         "geo restriction",
         "geo-restrict",
