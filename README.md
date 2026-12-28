@@ -38,7 +38,8 @@ without needing changes to VideoFrameVR itself.
 ## Get started
 
 Relay needs [VideoFrameVR 1.0 or later](https://github.com/seaweeduk/VideoFrameVR/releases/latest).
-Live chat and **No Shorts** need a version newer than 1.0.1.
+For live Twitch chat, **No Shorts** on YouTube and a saved Twitch language
+filter, use VideoFrameVR 1.1.0 or later with Relay 0.2.0 or later.
 
 In VideoFrameVR, open **Settings → Relay** and turn on **Use Relay**.
 Relay downloads both tools on first use and keeps them up to date.
@@ -78,8 +79,12 @@ on the PC. VideoFrameVR reconnects next time.
 
 ## Chat and filters
 
-During a live Twitch stream, choose **Show chat** on the playback bar, then look
-down to your right. To move the chat, point at it, hold grip and move your hand.
+During a live Twitch stream, choose **Show chat** on the playback bar and look
+down to your right. Point at the panel, hold grip and move your hand until
+the panel follows. Keep holding grip and push the stick sideways to resize
+the panel or up and down to change its distance. With the menu open, you
+can also use the trigger to drag the panel or resize it by a corner.
+Choose **Chat text size** beside the chat button to change the lettering.
 
 To find 360° and VR180 videos, search YouTube, open **Any format** and choose
 **All VR**, **VR180** or **360°**. This works on Steam Frame without a PC.
@@ -190,11 +195,12 @@ codes and sign-in codes out of public posts.
 
 - **PC:** In Relay, open **Settings → Share logs → Send to developer**,
   then choose **Copy code**.
-- **Steam Frame:** In VideoFrameVR, open **Settings → Help → Share logs →
-  Send to developer**.
+- **Steam Frame:** In VideoFrameVR, open **Settings → General → Help →
+  Share logs → Send to developer**.
 
 Logs can include titles, video IDs and channels, even if playback failed.
-The player includes local Relay logs if the report fits the upload limit.
+On Steam Frame, **Share logs** includes available Relay logs unless you've
+hidden Relay with **App lock** or the report would be too large.
 Send PC logs from the PC. Only the developer can read the encrypted report.
 It expires in 7 days. **Save locally** on the PC saves plain text.
 
