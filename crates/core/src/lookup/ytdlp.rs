@@ -2,12 +2,13 @@
 //! formats is yt-dlp's job; ours is the arguments, the JSON it prints, and which of its
 //! formats suits a device.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::Url;
 use serde::Deserialize;
+use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use super::{Priority, Rescue, Tool, Tools};
@@ -211,6 +212,8 @@ pub(crate) struct YtDlp {
     tools: Tools,
     http: reqwest::Client,
     kept: Arc<Mutex<Kept>>,
+    /// Ids of recordings whose addresses the headset couldn't play.
+    renewed: Arc<Mutex<HashSet<String>>>,
 }
 
 impl YtDlp {
@@ -219,6 +222,7 @@ impl YtDlp {
             tools,
             http,
             kept: Arc::default(),
+            renewed: Arc::default(),
         }
     }
 
@@ -303,6 +307,10 @@ impl YtDlp {
             log::info(format_args!("Refreshing YouTube playback addresses"));
             kept.remove(url);
         }
+    }
+
+    pub(crate) fn renewed(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.renewed.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     fn kept(&self, url: &str) -> Option<Arc<Video>> {
@@ -493,7 +501,21 @@ impl YtDlp {
                     .record(format!("YouTube audio check: HTTP {}", r.status()));
             }
         }
-        response.is_ok_and(|r| matches!(r.status().as_u16(), 401 | 403 | 404 | 410))
+        response.is_ok_and(refused)
+    }
+
+    /// The pictures of an HLS master whose own playlist the site refuses or doesn't have.
+    async fn refused_pictures(&self, master: &str) -> Vec<String> {
+        let mut tasks = JoinSet::new();
+        for url in master
+            .lines()
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        {
+            let ask = self.http.get(url).timeout(Duration::from_secs(2));
+            let url = url.to_owned();
+            tasks.spawn(async move { ask.send().await.is_ok_and(refused).then_some(url) });
+        }
+        tasks.join_all().await.into_iter().flatten().collect()
     }
 
     /// How the tallest VR file's picture wraps around the viewer, from its header. A
@@ -532,8 +554,10 @@ impl YtDlp {
 
     async fn playlists(&self, video: &Video, decode: &Decode) -> Vec<Candidate> {
         let own = own_sound(video);
+        let renewed =
+            video.live() != Some(LiveStatus::IsLive) && self.renewed().contains(&video.id);
         for master in masters(video) {
-            match self.cut_master(master, decode, own.as_ref()).await {
+            match self.cut_master(master, decode, own.as_ref(), renewed).await {
                 Ok(Some(qualities)) => return qualities,
                 Ok(None) => {}
                 Err(e) => {
@@ -556,6 +580,7 @@ impl YtDlp {
         master: &str,
         decode: &Decode,
         own: Option<&hls::Sound<'_>>,
+        renewed: bool,
     ) -> Result<Option<Vec<Candidate>>, reqwest::Error> {
         if Url::parse(master).is_err() {
             return Ok(None);
@@ -570,9 +595,24 @@ impl YtDlp {
         // Relative addresses are relative to where a redirect led, not to what was asked.
         let base = response.url().clone();
         let text = response.text().await?;
-        let Some(filtered) = hls::filter_master(&text, &base, decode, own) else {
-            return Ok(None);
+        // YouTube can list a picture that isn't there, and one is enough for the player to
+        // give up. Checking takes time, so only once it has.
+        let mut missing = Vec::new();
+        let filtered = loop {
+            let Some(filtered) = hls::filter_master(&text, &base, decode, own, &missing) else {
+                return Ok(None);
+            };
+            let known = missing.len();
+            if renewed {
+                missing.extend(self.refused_pictures(&filtered.text).await);
+            }
+            if missing.len() == known {
+                break filtered;
+            }
         };
+        if !missing.is_empty() {
+            log::info(format_args!("left out {} HLS pictures", missing.len()));
+        }
         let best = if filtered.changed {
             Media::Served(Served::Playlist {
                 text: filtered.text,
@@ -651,6 +691,10 @@ impl YtDlp {
             Rescue::Nothing => Err(failure),
         }
     }
+}
+
+fn refused(response: reqwest::Response) -> bool {
+    matches!(response.status().as_u16(), 401 | 403 | 404 | 410)
 }
 
 fn error_line(stderr: &str) -> &str {

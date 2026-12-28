@@ -82,13 +82,15 @@ pub struct Sound<'a> {
 /// video and subtitle groups they use and drops the others, and makes every address absolute
 /// against `base` (the address the master was finally fetched from) so the result can be
 /// served from anywhere. Addresses that are not `http` or `https` are dropped with what they
-/// belong to. In each audio group that has `own`, it becomes the default. `None` when the
-/// text is not a master playlist, or no variant with a picture is left.
+/// belong to, and so are variants whose absolute address is in `missing`. In each audio group
+/// that has `own`, it becomes the default. `None` when the text is not a master playlist, or
+/// no variant with a picture is left.
 pub fn filter_master(
     text: &str,
     base: &Url,
     decode: &Decode,
     own: Option<&Sound<'_>>,
+    missing: &[String],
 ) -> Option<Filtered> {
     if !text.trim_start_matches('\u{feff}').starts_with("#EXTM3U") {
         return None;
@@ -106,8 +108,10 @@ pub fn filter_master(
         if let Some(attrs) = line.strip_prefix("#EXT-X-STREAM-INF:") {
             let uri = (index + 1..lines.len())
                 .find(|&i| !lines[i].is_empty() && !lines[i].starts_with('#'));
-            let web = uri.is_some_and(|uri| absolute(lines[uri], base).is_some());
-            if web && plays(attrs, decode) {
+            let there = uri
+                .and_then(|uri| absolute(lines[uri], base))
+                .is_some_and(|url| !missing.contains(&url));
+            if there && plays(attrs, decode) {
                 if has_picture(attrs) {
                     pictures += 1;
                 }

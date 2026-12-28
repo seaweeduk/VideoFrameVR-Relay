@@ -96,7 +96,15 @@ impl YouTube {
         let _ = self.subscriptions.send(subscriptions::Message::Tick);
     }
 
-    pub(crate) fn forget(&self, entry: &Entry) {
+    /// The headset couldn't play the addresses it was given.
+    pub(crate) fn renew(&self, entry: &Entry) {
+        if let (NAME, id) = entry.id.split() {
+            self.ytdlp.renewed().insert(id.to_owned());
+        }
+        self.forget(entry);
+    }
+
+    fn forget(&self, entry: &Entry) {
         if !entry.live && entry.id.split().0 == NAME {
             self.ytdlp.forget_recording(&entry.locator);
         }

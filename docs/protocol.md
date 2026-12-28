@@ -246,7 +246,7 @@ Repeat the same request with `cursor` set to the opaque `next` string. Stop when
 
 The app asks when the user presses a card or Relay sends an `open`. A cold YouTube lookup takes a few seconds. It takes longer when the best picture is a file that YouTube holds back at first. Relay answers within 27 seconds, with an error if the video isn't ready by then. Wait at least 30.
 
-If a recorded YouTube video's media address stops working, ask again with `?fresh=1` to bypass the lookup cache. Retry at the same size and position, at most once a minute. Relay ignores `fresh=1` for live streams and other sources.
+If a recorded YouTube video's media address stops working, ask again with `?fresh=1` to bypass the lookup cache. Retry at the same size and position, at most once a minute. Relay then also leaves out pictures the site refuses or no longer has. Relay ignores `fresh=1` for live streams and other sources.
 
 An app that can take a `videoframevr.preview` which is readable only later sends `X-VideoFrameVR-Late-Preview: 1` on every details request, also with `?fresh=1`. Relay then answers as soon as the video can play, with `videoframevr.previewIn`. Without the header Relay answers once the preview can be read too, but within the same 27 seconds.
 

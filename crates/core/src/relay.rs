@@ -614,7 +614,7 @@ impl Core {
                 if lookup == Lookup::Fresh
                     && let Some(entry) = &entry
                 {
-                    self.youtube.forget(entry);
+                    self.youtube.renew(entry);
                 }
                 tokio::spawn(async move {
                     let result = match entry {
