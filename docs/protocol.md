@@ -332,7 +332,7 @@ Relay compares playable pictures at each height separately. Higher frame rate wi
 
 ### Pairing
 
-Start only after the user asks to pair. On a new WSS connection accept a candidate self-signed certificate for this exchange alone. Send only `{"type":"pair"}`. One request can be pending on the PC. Relay replies:
+Start only after the user asks to pair. On a new WSS connection accept a candidate self-signed certificate for this exchange alone. Send only `{"type":"pair"}`. One request can be pending on the PC. A device that keeps asking without pairing gets `refused` until a pause has passed since its last request. The pause grows from two seconds to ten minutes and ends with a successful pairing. Relay replies:
 
 ```json
 { "type": "pairing", "relay": { "id": "…", "name": "Living room PC" } }

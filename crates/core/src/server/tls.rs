@@ -1,4 +1,5 @@
-use std::{io, net::SocketAddr, sync::Arc, time::Duration};
+use std::net::{IpAddr, SocketAddr};
+use std::{io, sync::Arc, time::Duration};
 
 use axum::extract::connect_info::Connected;
 use axum::serve::{IncomingStream, Listener};
@@ -102,9 +103,9 @@ impl Listener for Secure {
     }
 }
 
-/// RFC 9266 login context. Never take this value from a request.
+/// RFC 9266 login context and the device's address. Never take these from a request.
 #[derive(Clone)]
-pub(super) struct Binding(pub Option<[u8; 32]>);
+pub(super) struct Binding(pub Option<([u8; 32], IpAddr)>);
 
 impl Connected<IncomingStream<'_, Secure>> for Binding {
     fn connect_info(stream: IncomingStream<'_, Secure>) -> Self {
@@ -113,6 +114,10 @@ impl Connected<IncomingStream<'_, Secure>> for Binding {
             b"EXPORTER-Channel-Binding",
             Some(&[]),
         );
-        Self(binding.ok())
+        Self(
+            binding
+                .ok()
+                .map(|binding| (binding, stream.remote_addr().ip())),
+        )
     }
 }

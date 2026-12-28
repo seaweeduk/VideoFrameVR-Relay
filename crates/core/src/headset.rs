@@ -7,9 +7,11 @@
 //! with, and checks a token by hashing it and comparing in constant time. Forgetting a
 //! headset drops its hash at once, for the server's requests and its connection alike.
 
+use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -27,6 +29,12 @@ const KEPT: &str = "headsets.json";
 const CHILD_ID: &str = "local-id.json";
 /// How long a code waits for the user to confirm it on the PC.
 const PAIRING_LIMIT: Duration = Duration::from_secs(120);
+/// The longest a device has to wait from one pairing request to its next. The wait starts at
+/// two seconds and doubles with each request until one succeeds, so that a device which keeps
+/// asking leaves the others their turn.
+const LONGEST_PAUSE: Duration = Duration::from_secs(10 * 60);
+/// A device that hasn't asked for this long starts over.
+const PAUSE_FORGOTTEN: Duration = Duration::from_secs(20 * 60);
 /// Videos sent to headsets whose outcome is still awaited.
 const OPENS_KEPT: usize = 16;
 /// The protocol version this relay speaks.
@@ -128,6 +136,7 @@ pub(crate) struct Headsets {
 enum Event {
     Pair {
         link: u64,
+        from: IpAddr,
         code: String,
         out: mpsc::UnboundedSender<ToLink>,
     },
@@ -231,6 +240,7 @@ impl Headsets {
             kept,
             keys: keys_in,
             links: Vec::new(),
+            asked: HashMap::new(),
             requests: 0,
             opens: Vec::new(),
         };
@@ -284,8 +294,19 @@ impl Headsets {
         self.send(Event::Hello { link, hello, out });
     }
 
-    pub(crate) fn pair(&self, link: u64, code: String, out: mpsc::UnboundedSender<ToLink>) {
-        self.send(Event::Pair { link, code, out });
+    pub(crate) fn pair(
+        &self,
+        link: u64,
+        from: IpAddr,
+        code: String,
+        out: mpsc::UnboundedSender<ToLink>,
+    ) {
+        self.send(Event::Pair {
+            link,
+            from,
+            code,
+            out,
+        });
     }
 
     pub(crate) fn finish_pairing(&self, link: u64, hello: Hello) {
@@ -378,8 +399,14 @@ struct Link {
 }
 
 enum Stage {
-    Asking { code: Option<String>, until: i64 },
-    Ready { status: Option<Status> },
+    Asking {
+        from: IpAddr,
+        code: Option<String>,
+        until: i64,
+    },
+    Ready {
+        status: Option<Status>,
+    },
 }
 
 impl Link {
@@ -413,6 +440,8 @@ struct State {
     kept: Kept,
     keys: watch::Sender<Arc<Vec<Key>>>,
     links: Vec<Link>,
+    /// Each device's pairing requests since one succeeded, and when it made the last.
+    asked: HashMap<IpAddr, (u32, Instant)>,
     requests: u64,
     opens: Vec<Opened>,
 }
@@ -429,9 +458,15 @@ impl State {
     /// Takes in one event; `true` when the headsets' view may have changed.
     fn handle(&mut self, event: Event) -> bool {
         match event {
-            Event::Pair { link, code, out } => {
+            Event::Pair {
+                link,
+                from,
+                code,
+                out,
+            } => {
                 if !matches!(self.pairing, Pairing::ByCode(_))
                     || self.links.iter().any(|l| !l.ready())
+                    || self.asks_too_soon(from)
                 {
                     let _ = out.send(ToLink::Refused {
                         message: text::pairing_refused(),
@@ -449,6 +484,7 @@ impl State {
                     choice: None,
                     sharing: None,
                     stage: Stage::Asking {
+                        from,
                         code: Some(code),
                         until: time::now() + PAIRING_LIMIT.as_secs() as i64,
                     },
@@ -699,6 +735,20 @@ impl State {
         true
     }
 
+    /// Counts a pairing request from this device, or says that it has to wait.
+    fn asks_too_soon(&mut self, from: IpAddr) -> bool {
+        self.asked
+            .retain(|_, (_, last)| last.elapsed() < PAUSE_FORGOTTEN);
+        let (times, last) = self.asked.entry(from).or_insert((0, Instant::now()));
+        let pause = Duration::from_secs(2_u64.saturating_pow(*times)).min(LONGEST_PAUSE);
+        if *times > 0 && last.elapsed() < pause {
+            return true;
+        }
+        *times += 1;
+        *last = Instant::now();
+        false
+    }
+
     fn pending(&self, request: u64) -> Result<usize, Failure> {
         self.links
             .iter()
@@ -737,6 +787,9 @@ impl State {
                     return Err(e);
                 }
                 let link = &mut self.links[at];
+                if let Stage::Asking { from, .. } = link.stage {
+                    self.asked.remove(&from);
+                }
                 link.stage = Stage::Ready { status: None };
                 let (device, name) = (link.device.clone(), link.name.clone());
                 let out = link.out.clone();
@@ -899,7 +952,7 @@ impl State {
             let state = match link {
                 Some(Link {
                     number,
-                    stage: Stage::Asking { code, until },
+                    stage: Stage::Asking { code, until, .. },
                     ..
                 }) => HeadsetState::Asking {
                     request: *number,
@@ -924,7 +977,7 @@ impl State {
             });
         }
         for link in &self.links {
-            let Stage::Asking { code, until } = &link.stage else {
+            let Stage::Asking { code, until, .. } = &link.stage else {
                 continue;
             };
             if self.kept.devices.iter().any(|d| d.id == link.device) {

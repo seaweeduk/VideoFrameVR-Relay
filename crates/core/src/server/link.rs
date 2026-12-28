@@ -3,6 +3,7 @@
 //! decide. It also tells a connected headset when the lists change, at most every two
 //! seconds, and closes a connection that has been silent for 30 s.
 
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -56,7 +57,7 @@ async fn run(
     shared: Arc<Shared>,
     mut socket: WebSocket,
     origin: String,
-    binding: Option<[u8; 32]>,
+    binding: Option<([u8; 32], IpAddr)>,
 ) {
     let headsets = &shared.headsets;
     let link = headsets.new_link();
@@ -83,7 +84,7 @@ async fn run(
                 let Some(Ok(message)) = message else { break };
                 heard = Instant::now();
                 if let Message::Binary(bytes) = message {
-                    let (Some(attempt), Some(binding)) = (login.take(), &binding) else { break };
+                    let (Some(attempt), Some((binding, _))) = (login.take(), &binding) else { break };
                     let Some((next, response)) = Login::answer(attempt, binding, &bytes) else { break };
                     login = Some(next);
                     if socket.send(Message::Binary(response.into())).await.is_err() { break }
@@ -92,16 +93,16 @@ async fn run(
                 let Message::Text(text) = message else { continue };
                 match read(&text) {
                     Some(In::Pair) => {
-                        let (Some(_), Some(out)) = (&binding, out.take()) else { break };
+                        let (Some((_, from)), Some(out)) = (binding, out.take()) else { break };
                         let code = Login::code();
                         login = Some(Login::Code(code.clone()));
-                        headsets.pair(link, code, out);
+                        headsets.pair(link, from, code, out);
                     }
                     Some(In::Hello(hello, proof)) => {
                         device.clone_from(&hello.device);
                         if let Some(out) = out.take() {
                             headsets.hello(link, hello, out);
-                        } else if let (Some(attempt), Some(binding), Some(proof)) = (login.take(), &binding, proof) {
+                        } else if let (Some(attempt), Some((binding, _)), Some(proof)) = (login.take(), &binding, proof) {
                             if attempt.verify(binding, &proof).is_none() { break }
                             headsets.finish_pairing(link, hello);
                         } else { break }
