@@ -132,9 +132,11 @@ impl Live {
     pub(crate) async fn serve(&self, entry: &Entry, decode: &Decode) -> Result<Stream, Failure> {
         let parked = {
             let mut parked = lock(&self.parked);
+            // The newest: an earlier one may be from a request the viewer cancelled,
+            // and it plays from where it was started.
             let at = parked
                 .iter()
-                .position(|p| p.id == entry.id && p.decode == *decode);
+                .rposition(|p| p.id == entry.id && p.decode == *decode);
             at.map(|at| parked.remove(at))
         };
         match parked {
