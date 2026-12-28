@@ -10,6 +10,7 @@
 //! A source cuts a message into text and the site's own emotes. When it also names the
 //! [room](Writer::room), words that 7TV and BetterTTV have a picture for become pictures too.
 
+mod clock;
 mod emotes;
 mod pictures;
 mod place;
@@ -23,6 +24,8 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, SetOnce, watch};
 
+use self::clock::Clocks;
+pub(crate) use self::clock::Follower;
 use self::emotes::Emotes;
 use self::pictures::{Finished, Pictures};
 pub(crate) use self::pictures::{Picture, Prepared, TWITCH};
@@ -68,6 +71,9 @@ pub(crate) struct Message {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub(crate) colour: String,
     pub(crate) parts: Vec<Part>,
+    /// When it was sent, in seconds on the site's clock, if the site says.
+    #[serde(skip)]
+    pub(crate) sent: Option<f64>,
 }
 
 /// A piece of a message, in reading order.
@@ -187,6 +193,9 @@ struct Log {
     next: u64,
     messages: VecDeque<Kept>,
     bytes: usize,
+    /// The log's time less the site's, from the message that came quickest. The site's time
+    /// is never compared with this computer's, which can be wrong.
+    ahead: Option<f64>,
     removals: VecDeque<(u64, Value)>,
     /// Messages that may still be taken now, and when that was worked out.
     room: f64,
@@ -205,6 +214,10 @@ impl Log {
 
     fn say(&mut self, message: Message) {
         let arrived = self.now();
+        if let Some(sent) = message.sent {
+            let ahead = arrived - sent;
+            self.ahead = Some(self.ahead.map_or(ahead, |least| least.min(ahead)));
+        }
         self.room = RATE.min(self.room + (arrived - self.counted) * RATE);
         self.counted = arrived;
         let mut recent = self.messages.iter().rev().take(REPEATS);
@@ -280,6 +293,7 @@ pub(crate) struct Chats {
     asks: Asks,
     channels: Arc<Channels>,
     pictures: Pictures,
+    clocks: Clocks,
 }
 
 impl Chats {
@@ -288,11 +302,17 @@ impl Chats {
             asks,
             channels: Arc::default(),
             pictures: Pictures::new(),
+            clocks: Clocks::default(),
         }
     }
 
+    /// Follows the clock of a feed that starts with `first` on its way to a headset.
+    pub(crate) fn follow(&self, device: String, item: ItemId, first: &[u8]) -> Option<Follower> {
+        self.clocks.follow(device, item, first)
+    }
+
     /// Starts this item's chat for one headset, or joins it.
-    pub(crate) fn open(&self, item: ItemId) -> Reader {
+    pub(crate) fn open(&self, device: String, item: ItemId) -> Reader {
         let mut channels = lock(&self.channels);
         let channel = channels.entry(item.clone()).or_insert_with(|| {
             let channel = Arc::new(Channel {
@@ -302,6 +322,7 @@ impl Chats {
                     next: 0,
                     messages: VecDeque::new(),
                     bytes: 0,
+                    ahead: None,
                     removals: VecDeque::new(),
                     room: RATE,
                     counted: 0.0,
@@ -324,7 +345,10 @@ impl Chats {
         });
         channel.joined.notify_one();
         Reader {
+            device,
             item,
+            clocks: self.clocks.clone(),
+            wanted: Arc::default(),
             channel: channel.clone(),
             _here: channel.readers.subscribe(),
             place: Place::default(),
@@ -384,7 +408,11 @@ async fn run(asks: Asks, channels: Arc<Channels>, item: ItemId, channel: Arc<Cha
 
 /// One headset's place in a chat.
 pub(crate) struct Reader {
+    device: String,
     item: ItemId,
+    clocks: Clocks,
+    /// The headset's feed reads its clock while this lives.
+    wanted: Arc<()>,
     channel: Arc<Channel>,
     _here: watch::Receiver<()>,
     place: Place,
@@ -451,7 +479,16 @@ impl Reader {
             };
         }
         let position = status.current_time.unwrap_or_default();
-        self.fresh |= self.place.check(status, log.now());
+        let now = log.now();
+        let ahead = log.ahead;
+        let clock =
+            self.clocks
+                .offset(&self.wanted, &self.device, &self.item, position, |offset| {
+                    ahead
+                        .is_some_and(|ahead| place::can_be(now - ahead + offset - position, status))
+                });
+        let clock = clock.zip(ahead).map(|(offset, ahead)| offset - ahead);
+        self.fresh |= self.place.check(status, now, clock);
         if !matches!(log.state, State::Nothing(_))
             && let Some(offset) = self.place.offset()
         {

@@ -192,6 +192,11 @@ impl<'a> Line<'a> {
             name: name.replace("\\s", " "),
             colour: self.tag("color").into(),
             parts: parts(text, self.tag("emotes")),
+            sent: self
+                .tag("tmi-sent-ts")
+                .parse()
+                .ok()
+                .map(|ms: f64| ms / 1000.0),
         }
     }
 }

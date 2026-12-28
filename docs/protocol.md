@@ -449,6 +449,8 @@ Relay keeps the messages. The app holds only what it shows and the next few seco
 - What doesn't fit in one message follows with the next answer, without another `restart`.
 - A removed message that wasn't sent yet is never sent.
 
+**A status with `loading` has no place.** Its `currentTime` can be 0. The app keeps the messages it shows while the same video opens again, until as many new ones are there. It leaves out any `restart` and `messages` that come before it knows the place, so Relay must send them again once the video plays.
+
 **A live stream can have two clocks at once.** Relay sees a jump in the stream's clock before the viewer's picture gets there. `at` always belongs to the clock that the picture in the last status is on. Relay moves to the next clock, with a `restart`, only when a status shows that the picture has crossed.
 
 **Relay always gives a place.** When the stream itself doesn't tell, it estimates one: about 5 s after the message arrived, for a viewer at live. The app can't tell the difference and doesn't need to. Until the picture first moves there is no place, and Relay sends only `state`.

@@ -74,6 +74,7 @@ async fn run(
     let mut login = None;
     let mut lists = Lists::default();
     let mut chat = None;
+    let mut device = String::new();
     let mut ping = tokio::time::interval_at(opened + PING_EVERY, PING_EVERY);
     ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
@@ -97,6 +98,7 @@ async fn run(
                         headsets.pair(link, code, out);
                     }
                     Some(In::Hello(hello, proof)) => {
+                        device.clone_from(&hello.device);
                         if let Some(out) = out.take() {
                             headsets.hello(link, hello, out);
                         } else if let (Some(attempt), Some(binding), Some(proof)) = (login.take(), &binding, proof) {
@@ -105,7 +107,7 @@ async fn run(
                         } else { break }
                     }
                     Some(In::Chat(item)) if linked => {
-                        chat = item.map(|item| shared.chats.open(item));
+                        chat = item.map(|item| shared.chats.open(device.clone(), item));
                     }
                     Some(In::Status(status)) if linked => {
                         chat = chat.filter(|chat| chat.reads(&status));

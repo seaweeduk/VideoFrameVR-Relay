@@ -17,6 +17,7 @@ use tokio::sync::{oneshot, watch};
 use tokio_util::io::ReaderStream;
 
 use super::{Shared, bearer};
+use crate::chat::Follower;
 use crate::headset::{Device, Headsets, MediaAccess};
 use crate::model::{Failure, ItemId, Notice, Reason, ServedFile, Stream};
 use crate::{Feed, log};
@@ -60,9 +61,7 @@ pub(super) async fn serve(
             text,
         )
             .into_response(),
-        Ok(Stream::Feed(feed)) => {
-            serve_feed(shared.headsets.clone(), device, id, feed, access).await
-        }
+        Ok(Stream::Feed(feed)) => serve_feed(&shared, device, id, feed, access).await,
         Err(failure) => refused(&failure),
     }
 }
@@ -185,16 +184,23 @@ fn file_type(name: &str) -> &'static str {
 /// A live feed: its container read from its first bytes, its notices passed on to the
 /// headset over its connection while the answer lasts.
 async fn serve_feed(
-    headsets: Headsets,
+    shared: &Shared,
     device: Device,
     id: ItemId,
     feed: Feed,
     access: MediaAccess,
 ) -> Response {
     let (alive, gone) = oneshot::channel();
-    tokio::spawn(pass_notices(headsets, device.id, id, feed.notices(), gone));
+    tokio::spawn(pass_notices(
+        shared.headsets.clone(),
+        device.id.clone(),
+        id.clone(),
+        feed.notices(),
+        gone,
+    ));
     let mut feed = Watched {
         feed,
+        clock: None,
         _alive: alive,
     };
     // The answer starts with the first bytes, which can be a while: an ad break upstream.
@@ -205,6 +211,7 @@ async fn serve_feed(
     }
     first.truncate(read);
     let kind = container(&first);
+    feed.clock = shared.chats.follow(device.id, id, &first);
     let body = Cursor::new(first).chain(feed);
     (
         [
@@ -250,9 +257,11 @@ fn container(start: &[u8]) -> &'static str {
     }
 }
 
-/// A feed that tells, by being dropped, that its answer has ended.
+/// A feed whose clock chat can follow, and that tells, by being dropped, that its answer has
+/// ended.
 struct Watched {
     feed: Feed,
+    clock: Option<Follower>,
     _alive: oneshot::Sender<()>,
 }
 
@@ -262,7 +271,12 @@ impl AsyncRead for Watched {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.feed).poll_read(cx, buf)
+        let before = buf.filled().len();
+        let read = Pin::new(&mut self.feed).poll_read(cx, buf);
+        if let Some(clock) = &mut self.clock {
+            clock.passed(&buf.filled()[before..]);
+        }
+        read
     }
 }
 
