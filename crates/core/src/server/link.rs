@@ -380,7 +380,7 @@ fn write(
         ToLink::Refused { message } => json!({ "type": "refused", "message": message }),
         ToLink::Open { item, request } => json!({
             "type": "open",
-            "video_url": format!("{origin}/deovr/video/{item}"),
+            "video_url": format!("{origin}/deovr/video/{item}?sent=1"),
             "request": request,
         }),
         ToLink::Control(control) => match control {

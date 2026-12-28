@@ -815,14 +815,13 @@ pub(crate) fn headset_failed(reason: Option<&str>) -> Failure {
 
 /// The video is in Sent, but no headset got an open request.
 pub(crate) fn sent_not_played(title: &str, why: &Failure) -> String {
-    format!(
-        "{} On the headset you want to use, open Sent and select “{title}”.",
-        why.message
-    )
+    format!("{} {}", why.message, saved_to_sent(title))
 }
 
 pub(crate) fn saved_to_sent(title: &str) -> String {
-    format!("Saved “{title}” in Sent. Open it from the headset.")
+    format!(
+        "Saved “{title}”. Connect only the headset you want, then select it in Sent on this PC."
+    )
 }
 
 pub(crate) fn not_asking() -> Failure {

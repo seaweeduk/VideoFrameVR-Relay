@@ -89,10 +89,11 @@ pub(super) async fn details(
         return json(&error(&item, "", &text::item_gone()));
     };
     let card = shared.asks.browser.get().and_then(|b| b.video(&token, &id));
+    let sent = uri.query() == Some("sent=1");
     let lookup = if uri.query() == Some("fresh=1") {
         Lookup::Fresh
     } else if method == Method::GET
-        && uri.query().is_none()
+        && (uri.query().is_none() || sent)
         && !card.as_ref().is_some_and(|c| c.live)
         && headers
             .get_all("x-videoframevr-sponsorblock")
@@ -127,6 +128,9 @@ pub(super) async fn details(
     }
     match result {
         Ok(mut playable) => {
+            if !sent {
+                playable.start = None;
+            }
             if let Some(card) = card {
                 playable.picture = card.picture.or(playable.picture);
                 if !card.by.is_empty() {
