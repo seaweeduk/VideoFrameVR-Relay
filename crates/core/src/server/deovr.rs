@@ -2,6 +2,7 @@
 
 use std::hash::{DefaultHasher, Hasher};
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
@@ -101,7 +102,13 @@ pub(super) async fn details(
     } else {
         Lookup::Normal
     };
-    let result = shared.asks.playable(&id, &device.decode, lookup).await;
+    // The lookup goes on after that, so asking again is quick.
+    let result = shared
+        .in_time(
+            Duration::from_secs(27),
+            shared.asks.playable(&id, &device.decode, lookup),
+        )
+        .await;
     // A lookup can outlive the pairing, including when refreshing an address.
     if shared.device(&headers).is_none() {
         return unauthorized();

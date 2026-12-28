@@ -167,12 +167,12 @@ pub(super) async fn page(
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let setup = browser.offers_setup(&query);
     let snapshot = shared.asks.snapshot();
-    let answer = timeout(
-        Duration::from_secs(45),
-        browser.page(query, &token, &snapshot),
-    )
-    .await
-    .unwrap_or_else(|_| Err(text::network()));
+    let answer = shared
+        .in_time(
+            Duration::from_secs(45),
+            browser.page(query, &token, &snapshot),
+        )
+        .await;
     if shared.device(&headers).is_none() {
         return Err(StatusCode::UNAUTHORIZED);
     }

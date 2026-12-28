@@ -243,7 +243,7 @@ Repeat the same request with `cursor` set to the opaque `next` string. Stop when
 
 ## Details: `GET /deovr/video/{item}`
 
-The app asks when the user presses a card or Relay sends an `open`. A cold YouTube lookup can take about eight seconds, including the wait for playback to become available.
+The app asks when the user presses a card or Relay sends an `open`. A cold YouTube lookup can take about eight seconds, including the wait for playback to become available. Relay answers within 27 seconds, with an error if the video isn't ready by then. Wait at least 30.
 
 If a recorded YouTube video's media address stops working, ask again with `?fresh=1` to bypass the lookup cache. Retry at the same size and position, at most once a minute. Relay ignores `fresh=1` for live streams and other sources.
 

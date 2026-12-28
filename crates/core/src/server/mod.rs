@@ -22,7 +22,9 @@ use tokio::net::{TcpListener, TcpStream};
 
 use crate::headset::{Device, Headsets};
 use crate::log;
+use crate::model::{Failure, ToolsState};
 use crate::relay::{Asks, Serve};
+use crate::text;
 pub(crate) use tls::Identity;
 
 const FIRST_PORT: u16 = 23555;
@@ -130,6 +132,24 @@ fn home(ip: IpAddr) -> bool {
 }
 
 impl Shared {
+    /// `answer`, or why there is none yet when `limit` is up: soon after, the app gives up
+    /// and says that it can't reach Relay.
+    async fn in_time<T>(
+        &self,
+        limit: Duration,
+        answer: impl Future<Output = Result<T, Failure>>,
+    ) -> Result<T, Failure> {
+        let answer = tokio::time::timeout(limit, answer).await;
+        answer.unwrap_or_else(|_| {
+            Err(match self.asks.snapshot().tools.state {
+                ToolsState::Checking | ToolsState::Installing { .. } => {
+                    text::tools_still_installing()
+                }
+                _ => text::lookup_timed_out(),
+            })
+        })
+    }
+
     fn origin(&self, headers: &HeaderMap) -> Option<String> {
         let scheme = if self.lan { "https" } else { "http" };
         Some(format!("{scheme}://{}", host(headers)?))
