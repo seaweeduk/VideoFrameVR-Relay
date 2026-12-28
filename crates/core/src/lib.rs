@@ -5,6 +5,7 @@
 
 mod browse;
 mod catalog;
+mod chat;
 mod discovery;
 #[cfg(target_os = "linux")]
 mod guard;

@@ -586,6 +586,9 @@ pub struct Playable {
     /// Separate audio was refused, so only sources with sound included remain.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub audio_fallback: bool,
+    /// The source has chat to go with it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chat: bool,
     /// A flat file for seek previews and picture checks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<String>,

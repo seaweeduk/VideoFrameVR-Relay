@@ -17,6 +17,7 @@ use std::time::Duration;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 
+use crate::chat;
 use crate::model::{
     Decode, Failure, Item, ItemId, Media, Playable, Quality, Segment, Served, Stream, Target,
 };
@@ -166,6 +167,7 @@ impl Entry {
             sponsorblock: None,
             exact_duration: None,
             audio_fallback: false,
+            chat: false,
             preview: None,
             qualities,
         }
@@ -227,6 +229,12 @@ pub(crate) trait Source: Send + Sync {
     ) -> Option<Pending<'a, Result<Stream, Failure>>> {
         None
     }
+
+    /// Reads the chat that goes with a video, for as long as somebody watches it. See
+    /// [`crate::chat`].
+    fn chat(&self, _entry: &Entry, _to: chat::Writer) -> Option<Pending<'static, Option<String>>> {
+        None
+    }
 }
 
 /// A source shared with whoever sends it its own commands.
@@ -265,6 +273,10 @@ impl<S: Source> Source for std::sync::Arc<S> {
         decode: &'a Decode,
     ) -> Option<Pending<'a, Result<Stream, Failure>>> {
         (**self).serve(entry, decode)
+    }
+
+    fn chat(&self, entry: &Entry, to: chat::Writer) -> Option<Pending<'static, Option<String>>> {
+        (**self).chat(entry, to)
     }
 }
 
@@ -336,6 +348,14 @@ impl Sources {
             playable.sponsorblock = segments.sponsorblock.for_duration(duration);
         }
         Ok(playable)
+    }
+
+    pub(crate) fn chat(
+        &self,
+        entry: &Entry,
+        to: chat::Writer,
+    ) -> Option<Pending<'static, Option<String>>> {
+        self.by_name(entry.id.split().0)?.chat(entry, to)
     }
 
     /// What Relay serves for an item. A playlist is cut again from a new lookup

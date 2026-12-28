@@ -268,6 +268,10 @@ pub(crate) fn twitch_refused() -> Failure {
     )
 }
 
+pub(crate) fn twitch_chat_refused() -> String {
+    "Twitch didn't let Relay read this chat.".into()
+}
+
 pub(crate) fn twitch_unreachable() -> Failure {
     Failure::new(
         Reason::Network,

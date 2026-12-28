@@ -11,6 +11,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::browse::Browser;
 use crate::catalog::Catalog;
+use crate::chat;
 use crate::discovery::{self, Advertisement};
 use crate::headset::{self, Headsets};
 use crate::lookup::Tools;
@@ -26,7 +27,7 @@ use crate::source::twitch::{Twitch, TwitchService};
 #[cfg(target_os = "linux")]
 use crate::source::youtube::Confirmed;
 use crate::source::youtube::{Exchange, Revision, YouTube};
-use crate::source::{Entry, Source, Sources, sites};
+use crate::source::{Entry, Pending, Source, Sources, sites};
 use crate::store::{OpenError, Secrets, Store};
 use crate::{DISPLAY_NAME, log, server, text, time};
 
@@ -399,6 +400,11 @@ pub(crate) enum Input {
         decode: Decode,
         reply: oneshot::Sender<Result<Stream, Failure>>,
     },
+    Chat {
+        id: ItemId,
+        to: chat::Writer,
+        reply: oneshot::Sender<Option<Pending<'static, Option<String>>>>,
+    },
     /// A source's lists, with its own state when it has some to show, taken in together.
     Source {
         view: Option<View>,
@@ -471,6 +477,21 @@ impl Asks {
             reply,
         });
         answer.await.unwrap_or_else(|_| Err(text::stopped()))
+    }
+
+    /// Reads an item's chat into `to` while it is polled. `None` when the item has none.
+    pub(crate) async fn chat(
+        &self,
+        id: &ItemId,
+        to: chat::Writer,
+    ) -> Option<Pending<'static, Option<String>>> {
+        let (reply, answer) = oneshot::channel();
+        self.ask(Input::Chat {
+            id: id.clone(),
+            to,
+            reply,
+        });
+        answer.await.ok()?
     }
 
     /// A stopped core drops the question, and with it the reply's sender.
@@ -632,6 +653,10 @@ impl Core {
                     };
                     let _ = reply.send(result);
                 });
+            }
+            Input::Chat { id, to, reply } => {
+                let entry = self.entry(&id);
+                let _ = reply.send(entry.and_then(|entry| self.sources.chat(&entry, to)));
             }
             Input::Source { view, lists } => {
                 match view {

@@ -292,6 +292,7 @@ The answer:
 - `videoframevr.segments`: sections of the video, for example `[{"kind":"muted","begin":120,"end":150}]`. Times are whole seconds from the start of the title, the same for every quality. `begin` is inclusive and `end` exclusive. An absent or empty array means no known sections. The player validates the intervals, ignores unknown kinds, sorts and merges the ranges, and decides whether to skip them. Relay reports sections Twitch muted on recorded videos when signed in and the information is available. A failed lookup never prevents playback.
 - `videoframevr.sponsorblock`: optional YouTube marks, for example `{"segments":[{"category":"sponsor","begin":12.3,"end":56.7}],"highlight":754.2,"exclusive_access":true}`. Each field is optional. Times are fractional seconds from the start of the video. `segments` contains up to 512 half-open intervals with category `sponsor`, `selfpromo`, `interaction`, `intro`, `outro`, `preview`, `hook`, `filler` or `music_offtopic`. `highlight` is the earliest `poi_highlight` with equal start and end times. `exclusive_access` labels the whole video. When the video duration is known, Relay drops marks that start at least one second past the end or whose known submission duration differs by more than one second. The player clips marks to the playback duration and decides which ones to show or skip.
 - `videoframevr.audioFallback`: true when YouTube refused separate sound and only sources with sound included remain. Tell the viewer that some qualities may be unavailable.
+- `videoframevr.chat`: `1` when Relay can supply the chat that goes with this video. Absent otherwise. See [Chat](#chat-optional).
 - `videoframevr.preview`: optional signed URL of a flat file for a recorded YouTube video. Relay chooses the smallest flat picture at least 730 pixels wide, or the largest available below that. Use it only for previews and picture checks, one range of at most 32 KiB at a time, when playback has buffered ahead. Replace it with the other addresses on renewal. Never use it as a playback quality.
 - Not in version 1: HTTP headers for the player. Media that needs special headers is served by Relay itself under `/media/`.
 - **When the video cannot be found or played**, the HTTP status is 200 and the body is:
@@ -359,7 +360,9 @@ With a known `token` Relay answers `{ "type": "ready", "relay": {…}, "revision
 | `{"type":"control","stop":true}` | Close the video. |
 | `{"type":"notice","id":"ITEM","text":"…","seconds":30}` | A line for the user about the video the app is opening or playing from this relay, worded by Relay: for example that the stream starts when an ad break upstream is over. The app shows it with its loading or buffering sign while `id` is the current video's key (the details' `videoframevr.key`), and drops it when playback moves, when `seconds` (optional) have passed, or on `{"type":"notice","id":"ITEM","text":""}`. |
 
-Reserved for later, ignored by a v1 app: `chat` (messages for the chat panel). Also later, from the app: `focus` (the card being pointed at, so Relay can find its stream before the press; not in v1).
+`chat` messages go only to an app that asked for them: see [Chat](#chat-optional).
+
+Reserved for later, from the app: `focus` (the card being pointed at, so Relay can find its stream before the press; not in v1).
 
 ### Live feeds Relay serves itself
 
@@ -388,6 +391,113 @@ Status, sent on every change that matters and at least once a second while a vid
 - `playerState` 2 with `failed` false on a live stream means the stream ended.
 
 A headset card press has no PC `request`. If its details say the item cannot play, the app shows the sentence on the card and keeps any current playback and its status. The PC does not get a failure for a send it did not make.
+
+## Chat (optional)
+
+A video's details carry `videoframevr.chat: 1` when its source has chat. That is the whole negotiation. Without the field the app offers no chat and never sends the message below. An app that doesn't know the field ignores it, and Relay sends chat only to an app that asked.
+
+Relay connects to the site, reads and cleans the messages, finds the emotes and decides which message belongs to which moment of the video. The app lays out, draws and places them. Nothing here says how wide, how big or where chat is shown.
+
+### Asking for it
+
+```json
+{"type":"chat","id":"twitch.live.somechannel"}
+{"type":"chat"}
+```
+
+The first starts chat for the open video, named by its `videoframevr.key`. The second stops it. The app sends a `status` right after either.
+
+- A connection has one chat at a time. A new request replaces the last, also for the same video.
+- Chat also ends when the connection closes, or when a status names another video or none.
+- The app stops chat when the tablet is hidden, the headset is taken off or asleep, the app is locked, or its first-run setup shows. It asks again afterwards, and after a reconnect.
+- An `id` without chat gets the state `none`.
+
+Relay has nothing open for chat until the first request. It keeps a channel for 30 s after its last headset stopped or dropped, then closes the connection to the site and forgets the messages.
+
+### When Relay sends
+
+**Relay sends chat only in answer to a `status`, and at most one message for each.** The app already sends a status every second while a video is open, and at once after a pause or a jump. So chat never wakes the headset's radio on its own, and a headset that stops reading gets nothing more. With nothing to say, Relay sends nothing.
+
+```json
+{"type":"chat","id":"twitch.live.somechannel","state":"ready","restart":true,
+ "removed":[{"user":"41"}],
+ "messages":[
+  {"id":"8b1f","user":"77","name":"SomeViewer","colour":"#8A2BE2","at":118.62,
+   "parts":["that was close ",{"picture":"7tv.01FHPDFPMG000DWASEV07BSCYM","text":"SteerR","w":64,"h":64}]}
+ ]}
+```
+
+All fields but `type` and `id` are optional. Ignore a message whose `id` isn't the open video's key. Take the fields in this order: `state`, `restart`, `removed`, `messages`.
+
+**`messages`** come in the order to show them. **Every message has `at`**, its place in the video in seconds on the clock of the status's `currentTime`. It is any finite number, also below zero, and never goes backwards until the next `restart`. Show a message once `currentTime` reaches its `at`, and not while `currentTime` is below it. That is the only rule for showing. Chat therefore pauses with the video and stays with a viewer who falls behind live.
+
+**`restart: true`** means: drop every message held and shown, then take this one. After a request it comes with the first messages or before them.
+
+**`removed`** applies to everything held and shown, before this message's `messages` are added. An entry is `{"id":…}` for one message, `{"user":…}` for all of a person's, or `{"all":true}`. At most 100 entries, more follow with the next answer.
+
+### What Relay sends
+
+Relay keeps the messages. The app holds only what it shows and the next few seconds.
+
+- Relay sends what is due up to 5 s after `currentTime`, each message once.
+- It restarts from the viewer's place, with the newest 50 messages up to `currentTime` and then everything after them, when
+  - it is the first answer to a request, so also after a reconnect,
+  - the video's clock changed,
+  - `currentTime` went back by more than 2 s,
+  - or more than 200 unsent messages are already due.
+- What doesn't fit in one message follows with the next answer, without another `restart`.
+- A removed message that wasn't sent yet is never sent.
+
+**A live stream can have two clocks at once.** Relay sees a jump in the stream's clock before the viewer's picture gets there. `at` always belongs to the clock that the picture in the last status is on. Relay moves to the next clock, with a `restart`, only when a status shows that the picture has crossed.
+
+**Relay always gives a place.** When the stream itself doesn't tell, it estimates one: about 5 s after the message arrived, for a viewer at live. The app can't tell the difference and doesn't need to. Until the picture first moves there is no place, and Relay sends only `state`.
+
+### A message
+
+| Field | |
+|---|---|
+| `id`, `user` | Opaque strings, at most 128 bytes. Only for `removed`. |
+| `name` | As the site shows it, 1 to 100 characters. |
+| `colour` | `#RRGGBB` as the site gave it. Absent when it gave none. The app adjusts it to its background. |
+| `at` | A number, see above. |
+| `parts` | 1 to 100, in order. A string is text. An object is a picture, or something newer. At most 500 characters of text in all. |
+
+Relay takes out control and direction characters and line breaks. The app cleans and limits again, because Relay can be another version.
+
+A picture part has `picture` (its key), `text` (the word it stands for) and `w` and `h`, whole numbers from 1 to 4096 that give its shape. `"over":true` draws it over the picture just before it, bottom edges and centres aligned. **Until the app can draw pictures it shows `text`**, and later too whenever a picture can't be had. Relay doesn't send picture parts yet: for now an emote is a word in the text.
+
+Both ends ignore unknown fields. A part of an unknown kind is shown as its `text`, or left out if it has none. A message that breaks these rules is skipped, not the whole answer.
+
+### State
+
+`state` is one of these. The first answer to a request always has it, later answers when it changes.
+
+| | |
+|---|---|
+| `connecting` | Not connected yet |
+| `ready` | Connected |
+| `waiting` | Lost, trying again. Messages already there stay |
+| `none` | There is no chat to read. Relay sends no more until asked again |
+
+An optional `text` beside it is Relay's sentence for the viewer, in Relay's language, at most 200 characters. Without it the app uses words of its own. It shows in chat, never over the video.
+
+### Limits
+
+| | |
+|---|---|
+| A `chat` message | 48 KiB. The socket limit stays 64 KiB |
+| Messages taken from a site | 60 a second. Above that Relay leaves some out, evenly. This limit is needed: without it the messages for 5 s overrun what the app holds |
+| Relay's memory of a channel | The newest 10,000 messages, at most 4 MiB. That is 12 minutes at 13 a second. A viewer further behind finds a gap |
+| The app | Holds the newest 1,000 |
+
+### Old and new together
+
+| | Old Relay | New Relay |
+|---|---|---|
+| Old app | No chat | Ignores `videoframevr.chat`, never asks, gets no chat messages |
+| New app | No field in the details, so no chat is offered | Chat |
+
+Several headsets can watch the same channel. Relay reads it once, and each headset has its own place in it.
 
 ## Sharing subscriptions (optional, v1)
 

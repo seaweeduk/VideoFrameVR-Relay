@@ -6,6 +6,7 @@
 
 mod account;
 mod browse;
+mod chat;
 mod helix;
 mod lists;
 
@@ -21,6 +22,7 @@ use self::helix::{Helix, Page, Stream as HelixStream};
 use super::link::{self, entry_from};
 use super::live::Live as LiveFeeds;
 use super::{About, Entry, Given, Pending, SegmentLookup, Segments, Source};
+use crate::chat::Writer;
 use crate::lookup::Tools;
 use crate::lookup::streamlink::Site;
 use crate::lookup::ytdlp::YtDlp;
@@ -45,6 +47,8 @@ pub struct TwitchService {
     pub id_base: String,
     /// Where the API is: `https://api.twitch.tv`.
     pub api_base: String,
+    /// `HOST:PORT` of a stand-in for the chat server, without TLS. `None` is Twitch's own.
+    pub chat_at: Option<String>,
 }
 
 impl Default for TwitchService {
@@ -53,6 +57,7 @@ impl Default for TwitchService {
             client_id: CLIENT_ID.into(),
             id_base: "https://id.twitch.tv".into(),
             api_base: "https://api.twitch.tv".into(),
+            chat_at: None,
         }
     }
 }
@@ -311,7 +316,11 @@ impl Source for Twitch {
     ) -> Pending<'a, Result<Playable, Failure>> {
         Box::pin(async move {
             if entry.id.split().1.starts_with("live.") {
-                self.live.playable(entry, decode).await
+                let playable = self.live.playable(entry, decode).await?;
+                Ok(Playable {
+                    chat: true,
+                    ..playable
+                })
             } else {
                 link::play(&self.ytdlp, &entry.locator, entry, decode).await
             }
@@ -343,6 +352,13 @@ impl Source for Twitch {
             return None;
         }
         Some(Box::pin(self.live.serve(entry, decode)))
+    }
+
+    fn chat(&self, entry: &Entry, to: Writer) -> Option<Pending<'static, Option<String>>> {
+        let key = entry.id.split().1;
+        let login = key.strip_prefix("live.").filter(|_| public_key(key))?;
+        let at = self.auth.service().chat_at.clone();
+        Some(Box::pin(chat::read(at, login.to_ascii_lowercase(), to)))
     }
 }
 

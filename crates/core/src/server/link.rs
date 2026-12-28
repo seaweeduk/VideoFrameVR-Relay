@@ -19,7 +19,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 use super::pairing::Login;
 use super::{Shared, tls::Binding};
 use crate::headset::{Hello, Permission, ToLink};
-use crate::model::{Codec, Control, Decode, Status};
+use crate::model::{Codec, Control, Decode, ItemId, Status};
 use crate::source::youtube::Revision;
 use crate::text;
 
@@ -73,6 +73,7 @@ async fn run(
     let mut linked = false;
     let mut login = None;
     let mut lists = Lists::default();
+    let mut chat = None;
     let mut ping = tokio::time::interval_at(opened + PING_EVERY, PING_EVERY);
     ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
@@ -103,7 +104,19 @@ async fn run(
                             headsets.finish_pairing(link, hello);
                         } else { break }
                     }
-                    Some(In::Status(status)) if linked => headsets.status(link, status),
+                    Some(In::Chat(item)) if linked => {
+                        chat = item.map(|item| shared.chats.open(item));
+                    }
+                    Some(In::Status(status)) if linked => {
+                        chat = chat.filter(|chat| chat.reads(&status));
+                        let answer = chat.as_mut().and_then(|chat| chat.answer(&status));
+                        headsets.status(link, status);
+                        if let Some(text) = answer {
+                            // A headset that stopped reading must not keep the chat open.
+                            let sent = socket.send(Message::text(text));
+                            let Ok(Ok(())) = tokio::time::timeout(SILENCE, sent).await else { break };
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -214,6 +227,8 @@ enum In {
     Pair,
     Hello(Hello, Option<Vec<u8>>),
     Status(Status),
+    /// Start this video's chat, or stop.
+    Chat(Option<ItemId>),
 }
 
 /// One message from the app; `None` for anything this end does not use.
@@ -231,6 +246,14 @@ fn read(text: &str) -> Option<In> {
                 let proof = m.proof.take();
                 m.read().map(|hello| In::Hello(hello, proof))
             }),
+        "chat" => {
+            #[derive(Deserialize)]
+            struct ChatMessage {
+                id: Option<ItemId>,
+            }
+            let message = serde_json::from_str::<ChatMessage>(text).ok()?;
+            Some(In::Chat(message.id))
+        }
         "status" => serde_json::from_str(text).ok().map(In::Status),
         _ => None,
     }

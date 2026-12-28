@@ -20,6 +20,7 @@ use axum::http::{HeaderMap, header};
 use axum::routing::{get, post};
 use tokio::net::{TcpListener, TcpStream};
 
+use crate::chat::Chats;
 use crate::headset::{Device, Headsets};
 use crate::log;
 use crate::model::{Failure, ToolsState};
@@ -35,6 +36,7 @@ struct Shared {
     lan: bool,
     asks: Asks,
     headsets: Headsets,
+    chats: Chats,
     exchanges: tokio::sync::Semaphore,
     pages: tokio::sync::Semaphore,
 }
@@ -66,6 +68,7 @@ pub(crate) fn start(
         .route("/vfvr/v1/subscriptions", post(subscriptions::exchange))
         .with_state(Arc::new(Shared {
             lan: mode == Serve::Lan,
+            chats: Chats::new(asks.clone()),
             asks,
             headsets,
             exchanges: tokio::sync::Semaphore::new(4),

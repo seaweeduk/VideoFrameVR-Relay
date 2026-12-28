@@ -20,7 +20,7 @@ use tokio::io::AsyncReadExt;
 
 const USAGE: &str = "\
 usage: relay-headless [--root DIR] [--wait SECONDS] [--timing] [--twitch-at URL]
-                          [--twitch-client-id ID] COMMAND
+                          [--twitch-client-id ID] [--twitch-chat-at HOST:PORT] COMMAND
 
 commands:
   --version                print build identity as JSON without opening a profile
@@ -55,7 +55,8 @@ commands:
 --wait limits how long any one step waits (default 120 seconds), and how long `serve` runs.
 --timing writes milliseconds since start to stderr before each line.
 --twitch-at sends Twitch sign-in and API requests to URL instead of Twitch.
---twitch-client-id uses another Twitch client ID.";
+--twitch-client-id uses another Twitch client ID.
+--twitch-chat-at reads Twitch chat from HOST:PORT instead of Twitch, without TLS.";
 
 struct Args {
     root: Option<PathBuf>,
@@ -83,6 +84,7 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Option<Args> {
                 args.twitch.id_base.clone_from(&at);
                 args.twitch.api_base = at;
             }
+            "--twitch-chat-at" => args.twitch.chat_at = Some(raw.next()?),
             "--twitch-client-id" => args.twitch.client_id = raw.next()?,
             _ => args.command.push(arg),
         }

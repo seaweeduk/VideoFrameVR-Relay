@@ -245,6 +245,8 @@ struct DetailsExtra<'a> {
     audio_fallback: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     preview: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chat: Option<u8>,
     live: bool,
     by: &'a str,
     key: &'a str,
@@ -351,6 +353,7 @@ fn write_details<'a>(playable: &'a Playable, origin: &str, launch: Option<&str>)
         videoframevr: DetailsExtra {
             audio_fallback: playable.audio_fallback,
             preview: playable.preview.as_deref(),
+            chat: playable.chat.then_some(1),
             live: playable.live,
             by: &playable.by,
             key,
