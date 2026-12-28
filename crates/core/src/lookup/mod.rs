@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use tokio::sync::{Mutex, Notify, OnceCell, OwnedMutexGuard, RwLock, Semaphore, watch};
+use tokio::sync::{Mutex, Notify, OwnedMutexGuard, RwLock, Semaphore, watch};
 use tokio::time::Instant;
 
 use crate::log;
@@ -62,7 +62,7 @@ struct Inner {
     layout: Layout,
     log: log::Log,
     http: reqwest::Client,
-    python: OnceCell<()>,
+    preparing: Mutex<()>,
     ytdlp: Slot,
     streamlink: Slot,
     state: watch::Sender<ToolsState>,
@@ -213,7 +213,7 @@ impl Tools {
             layout,
             log,
             http,
-            python: OnceCell::new(),
+            preparing: Mutex::default(),
             ytdlp: Slot::new(ytdlp),
             streamlink: Slot::new(streamlink),
             state: watch::Sender::new(state),
@@ -530,20 +530,22 @@ impl Tools {
         result
     }
 
-    async fn prepare(&self, tool: Tool) -> Result<(), StageError> {
+    /// The two tools share uv and Python, so one at a time. An update needs this too: Relay
+    /// may have moved to another uv since the last one.
+    async fn prepare(&self, tool: Tool, first: bool) -> Result<(), StageError> {
         let layout = &self.0.layout;
-        let step = |step| self.publish(tool, ToolsState::Installing { step, of: 3 });
+        let step = |step| {
+            if first {
+                self.publish(tool, ToolsState::Installing { step, of: 3 });
+            }
+        };
         step(1);
-        self.0
-            .python
-            .get_or_try_init(|| async {
-                if !layout.has_uv() {
-                    layout.fetch_uv(&self.0.http).await?;
-                }
-                step(2);
-                layout.fetch_python().await
-            })
-            .await?;
+        let _alone = self.0.preparing.lock().await;
+        if !layout.has_uv() {
+            layout.fetch_uv(&self.0.http).await?;
+        }
+        step(2);
+        layout.fetch_python().await?;
         step(3);
         Ok(())
     }
@@ -556,9 +558,7 @@ impl Tools {
     ) -> Result<Checked, StageError> {
         let layout = &self.0.layout;
         let name = tool.name();
-        if current.is_none() {
-            self.prepare(tool).await?;
-        }
+        self.prepare(tool, current.is_none()).await?;
         let requirements = layout.resolve(tool).await?;
         if current.is_some_and(|env| env.same_packages(&requirements)) {
             return Ok(Checked::Current);
