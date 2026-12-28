@@ -170,8 +170,11 @@ Relay lists, searches, inline icons, control messages and media served by this P
             {"id":"","name":"Any format"},{"id":"vr","name":"All VR"},{"id":"360","name":"360°"},
             {"id":"180","name":"VR180"},{"id":"3d","name":"3D"}]},
           {"id":"sort","name":"Sort","choices":[{"id":"","name":"Relevance"},{"id":"popular","name":"Popularity"}]},
-          {"id":"period","name":"Upload date","choices":[{"id":"","name":"Any time"},{"id":"today","name":"Today"},
-            {"id":"week","name":"This week"},{"id":"month","name":"This month"},{"id":"year","name":"This year"}]}]},
+          {"id":"period","name":"Upload date","choices":[{"id":"","name":"Any time"},{"id":"live","name":"Live now"},
+            {"id":"today","name":"Today"},{"id":"week","name":"This week"},{"id":"month","name":"This month"},
+            {"id":"year","name":"This year"}]},
+          {"id":"length","name":"Length","choices":[{"id":"","name":"Any length"},{"id":"short","name":"Under 3 minutes"},
+            {"id":"medium","name":"3 to 20 minutes"},{"id":"long","name":"Over 20 minutes"}]}]},
         {"id":"channels","name":"Channels","options":[]}],
        "sections":[
         {"id":"subs","name":"Subscriptions","scope":"videos"},{"id":"live","name":"Live","scope":"videos"},
@@ -208,7 +211,7 @@ Send `application/json` with the pairing bearer token. No subscription-sharing p
 
 `source`, `section` and `kind` are required. Keep the original section while visiting a destination. Empty optional strings and arrays mean absent.
 
-- `root`: the section itself. `order` defaults to the first advertised choice. For `kind: "categories"` sections, include up to 28 recently watched category IDs in `recent`, newest first. Relay resolves those in order. Following uses distinct categories from live followed channels. Most viewers uses Twitch's ranking.
+- `root`: the section itself. `order` defaults to the first advertised choice. For `kind: "categories"` sections, include up to 28 recently watched category IDs in `recent`, newest first. Relay resolves those in order. Following uses distinct categories from live followed channels. Most viewers uses Twitch's ranking. Top streams takes a `language` like a category.
 - `search`: send `query` (up to 2,048 UTF-8 bytes), `scope` and an `options` map of option ID to choice ID. Omitted choices default to the first. Each ID may be up to 64 bytes. Without a scope, older players can still use `filter` from `filters` on YouTube. Their Twitch searches use the section to select channels or categories.
 - `channel`: send the channel `id`. Twitch shows the current stream first on page one, grouped as `Live`, followed by completed broadcasts. For All broadcasts, send `scope:"archive"` to show only completed broadcasts. Keep that scope when changing order or paging. Both views return `orders` as `{id,name}` pairs. Set `order` to `""` (Newest), `views` (Most viewed) or `trending` (Trending). The Past broadcasts root reads archives in groups of followed channels, with no global date ranking. YouTube shows the creator's uploads.
 - `category`: send the Twitch category `id` from any section. Use `language` from the returned choices to filter streams, or omit for all languages.
@@ -232,7 +235,7 @@ An additional source can return `orders` and `languages` on root and collection 
 ]}
 ```
 
-`state` is `ready`, `loading`, `needs`, `failed`, `partial` or `expired`. `items` is always an array of at most 100 entries. Show `message` and `empty` when supplied. A failed refresh can still include rows. Twitch supplies `languages` on category pages as `{id,name}` pairs with the empty ID for all languages.
+`state` is `ready`, `loading`, `needs`, `failed`, `partial` or `expired`. `items` is always an array of at most 100 entries. Show `message` and `empty` when supplied. A failed refresh can still include rows. Twitch supplies `languages` on category and Top streams pages as `{id,name}` pairs with the empty ID for all languages.
 
 All VR alternates two YouTube rankings. The `format` hint (`360` or `180`) identifies the ranking that supplied the video. It does not verify the projection or resolution. If one ranking fails, `partial` returns the working cards and no `next`. Keep them on screen and retry the same request with its original cursor, empty for page one. Replace that page on success. `expired` means reopen the list.
 

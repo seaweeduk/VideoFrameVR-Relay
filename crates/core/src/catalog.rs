@@ -81,6 +81,8 @@ impl Catalog {
             }
         }
         let mut catalog_hash = Fnv::default();
+        // A headset asks again for what the lists offer only when this changes.
+        catalog_hash.write(env!("CARGO_PKG_VERSION").as_bytes());
         if let TwitchAccount::SignedIn { name } = account {
             catalog_hash.write(b"twitch");
             catalog_hash.write(name.as_bytes());

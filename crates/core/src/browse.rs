@@ -50,6 +50,14 @@ pub(crate) struct Request {
     pub cursor: String,
 }
 
+impl Request {
+    /// Whether the site can filter this listing by language.
+    pub fn takes_language(&self) -> bool {
+        self.source == twitch::NAME
+            && (self.kind == Kind::Category || (self.kind == Kind::Root && self.section == "top"))
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum Card {
     Video {

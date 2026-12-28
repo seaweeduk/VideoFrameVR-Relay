@@ -13,17 +13,22 @@ use crate::text::{self, browse as words};
 pub(super) const CHANNELS: usize = 8;
 pub(super) const ONLY_CHANNELS: &str = "EgIQAg==";
 const HALF: usize = PAGE / 2;
-const SPHERICAL: &[u8] = &[0x78, 1];
-const VR180: &[u8] = &[0xd0, 1, 1];
+
+/// One part of the site's search filter.
+type Filter = &'static [u8];
+const NO_FILTER: Filter = &[];
+const VIDEO: Filter = &[0x10, 1];
+const SPHERICAL: Filter = &[0x78, 1];
+const VR180: Filter = &[0xd0, 1, 1];
 
 #[derive(Clone, Copy)]
 pub(crate) enum Format {
     Mixed,
-    Single(&'static [u8]),
+    Single(Filter),
 }
 
 pub(crate) const FORMATS: &[(&str, &str, Format)] = &[
-    ("", words::ANY_FORMAT, Format::Single(&[])),
+    ("", words::ANY_FORMAT, Format::Single(NO_FILTER)),
     ("vr", words::ALL_VR, Format::Mixed),
     ("360", words::VIDEO_360, Format::Single(SPHERICAL)),
     ("180", words::VR180, Format::Single(VR180)),
@@ -33,12 +38,19 @@ pub(crate) const SORTS: &[(&str, &str, bool)] = &[
     ("", words::RELEVANCE, false),
     ("popular", words::POPULARITY, true),
 ];
-pub(crate) const PERIODS: &[(&str, &str, u8)] = &[
-    ("", words::ANY_TIME, 0),
-    ("today", words::TODAY, 2),
-    ("week", words::THIS_WEEK, 3),
-    ("month", words::THIS_MONTH, 4),
-    ("year", words::THIS_YEAR, 5),
+pub(crate) const PERIODS: &[(&str, &str, Filter)] = &[
+    ("", words::ANY_TIME, NO_FILTER),
+    ("live", words::LIVE_NOW, &[0x40, 1]),
+    ("today", words::TODAY, &[0x08, 2]),
+    ("week", words::THIS_WEEK, &[0x08, 3]),
+    ("month", words::THIS_MONTH, &[0x08, 4]),
+    ("year", words::THIS_YEAR, &[0x08, 5]),
+];
+pub(crate) const LENGTHS: &[(&str, &str, Filter)] = &[
+    ("", words::ANY_LENGTH, NO_FILTER),
+    ("short", words::UNDER_3, &[0x18, 4]),
+    ("medium", words::FROM_3_TO_20, &[0x18, 5]),
+    ("long", words::OVER_20, &[0x18, 2]),
 ];
 
 fn choice<T: Copy>(choices: &[(&str, &str, T)], id: &str) -> Result<T, Failure> {
@@ -73,20 +85,27 @@ impl Search {
             "channels" => Ranking::Channels,
             "" if request.filter.is_empty() => Ranking::Legacy,
             "" | "videos" => {
-                let (format, popular, period) = if request.scope.is_empty() {
-                    (choice(FORMATS, &request.filter)?, false, 0)
+                let (format, popular, period, length) = if request.scope.is_empty() {
+                    (
+                        choice(FORMATS, &request.filter)?,
+                        false,
+                        NO_FILTER,
+                        NO_FILTER,
+                    )
                 } else {
                     (
                         choice(FORMATS, option("format"))?,
                         choice(SORTS, option("sort"))?,
                         choice(PERIODS, option("period"))?,
+                        choice(LENGTHS, option("length"))?,
                     )
                 };
+                let sp = |feature| sp(popular, &[period, VIDEO, length, feature]);
                 match format {
-                    Format::Single(feature) => Ranking::Videos(sp(popular, period, feature)),
+                    Format::Single(feature) => Ranking::Videos(sp(feature)),
                     Format::Mixed => Ranking::Mixed {
-                        spherical: Some(sp(popular, period, SPHERICAL)),
-                        vr180: Some(sp(popular, period, VR180)),
+                        spherical: Some(sp(SPHERICAL)),
+                        vr180: Some(sp(VR180)),
                     },
                 }
             }
@@ -97,19 +116,15 @@ impl Search {
 }
 
 /// The results URL takes a base64 protobuf: optional sort, then a length-
-/// delimited filter containing upload period, type (video) and one feature.
-fn sp(popular: bool, period: u8, feature: &[u8]) -> String {
-    let mut bytes = Vec::with_capacity(11);
+/// delimited filter.
+fn sp(popular: bool, filters: &[Filter]) -> String {
+    let filter = filters.concat();
+    let mut bytes = Vec::with_capacity(16);
     if popular {
         bytes.extend([0x08, 3]);
     }
-    let len = 2 + 2 * u8::from(period != 0) + feature.len() as u8;
-    bytes.extend([0x12, len]);
-    if period != 0 {
-        bytes.extend([0x08, period]);
-    }
-    bytes.extend([0x10, 1]);
-    bytes.extend(feature);
+    bytes.extend([0x12, filter.len() as u8]);
+    bytes.extend(filter);
 
     crate::source::base64(&bytes)
 }

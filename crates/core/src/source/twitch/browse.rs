@@ -86,19 +86,15 @@ impl Twitch {
             (Kind::Search, _) => self.search(request, after).await,
             (Kind::Channel, _) => self.creator(request, after).await,
             (Kind::Category, _) => {
-                let mut url = format!("streams?first={PAGE}&game_id={}", encode(&request.id));
-                if !request.language.is_empty() {
-                    url.push_str("&language=");
-                    url.push_str(&encode(&request.language));
-                }
-                self.streams(&url, after, words::NO_STREAMS).await
+                let url = format!("streams?first={PAGE}&game_id={}", encode(&request.id));
+                self.in_language(url, &request.language, after).await
             }
             (Kind::Root, "following") => {
                 self.streams(&self.following().await?, after, words::NO_LIVE)
                     .await
             }
             (Kind::Root, "top") => {
-                self.streams(&format!("streams?first={PAGE}"), after, words::NO_STREAMS)
+                self.in_language(format!("streams?first={PAGE}"), &request.language, after)
                     .await
             }
             (Kind::Root, "past") => self.past(cursor).await,
@@ -179,6 +175,20 @@ impl Twitch {
             results.pagination.cursor,
             empty,
         ))
+    }
+
+    async fn in_language(
+        &self,
+        mut url: String,
+        language: &str,
+        after: &str,
+    ) -> Result<Page, Failure> {
+        if language.is_empty() {
+            return self.streams(&url, after, words::NO_STREAMS).await;
+        }
+        url.push_str("&language=");
+        url.push_str(&encode(language));
+        self.streams(&url, after, words::NO_LANGUAGE).await
     }
 
     async fn games(&self, url: &str, after: &str, empty: &str) -> Result<Page, Failure> {

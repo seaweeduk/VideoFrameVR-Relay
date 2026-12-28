@@ -16,7 +16,7 @@ use tokio::sync::mpsc;
 use tokio::time::{Instant, timeout_at};
 
 pub(crate) use self::membership::{Contribution, ExchangeError, Revision};
-pub(crate) use self::search::{FORMATS, PERIODS, SORTS, Search};
+pub(crate) use self::search::{FORMATS, LENGTHS, PERIODS, SORTS, Search};
 pub(crate) use self::subscriptions::Exchange;
 use super::link::{self, entry_from};
 use super::{About, Entry, Given, Pending, SegmentLookup, Source};

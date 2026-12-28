@@ -39,7 +39,8 @@ pub(super) fn sources(account: &TwitchAccount, collections: bool) -> Vec<Value> 
             {"id":"videos","name":words::VIDEOS,"options":[
                 {"id":"format","name":words::FORMAT,"choices":filters,"remembered":true},
                 {"id":"sort","name":words::SORT,"choices":choices(youtube::SORTS)},
-                {"id":"period","name":words::PERIOD,"choices":choices(youtube::PERIODS)}
+                {"id":"period","name":words::PERIOD,"choices":choices(youtube::PERIODS)},
+                {"id":"length","name":words::LENGTH,"choices":choices(youtube::LENGTHS)}
             ]},
             {"id":"channels","name":words::CHANNELS,"options":[]}
         ],
@@ -108,6 +109,7 @@ fn prepare(q: &mut Request) -> bool {
         && q.id.len() <= 200
         && q.order.len() <= 64
         && q.language.len() <= 16
+        && (!q.takes_language() || words::LANGUAGES.iter().any(|(code, _)| *code == q.language))
         && q.filter.len() <= 64
         && q.scope.len() <= 64
         && q.options
@@ -117,11 +119,7 @@ fn prepare(q: &mut Request) -> bool {
             Kind::Root => true,
             Kind::Search => !q.query.trim().is_empty(),
             Kind::Channel | Kind::Collection => id(&q.id),
-            Kind::Category => {
-                q.source == twitch::NAME
-                    && id(&q.id)
-                    && words::LANGUAGES.iter().any(|(code, _)| *code == q.language)
-            }
+            Kind::Category => q.source == twitch::NAME && id(&q.id),
         }
 }
 
@@ -159,6 +157,7 @@ pub(super) async fn page(
     }
     let kind = query.kind;
     let legacy_search = kind == Kind::Search && query.scope.is_empty();
+    let languages = query.takes_language();
     let archive = kind == Kind::Channel && query.source == twitch::NAME;
     let browser = shared
         .asks
@@ -205,7 +204,7 @@ pub(super) async fn page(
             value
         }
     };
-    if kind == Kind::Category {
+    if languages {
         value["languages"] = Value::Array(
             words::LANGUAGES
                 .iter()
